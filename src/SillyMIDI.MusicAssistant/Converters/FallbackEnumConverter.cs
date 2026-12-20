@@ -5,12 +5,12 @@ using System.Text.RegularExpressions;
 namespace SillyMIDI.MusicAssistant.Converters;
 
 /// <summary>
-/// Generic enum converter that falls back to the first enum value (typically "Unknown")
-/// when encountering unrecognized strings. Works with snake_case naming.
+/// Trim- and AOT-safe generic enum converter that falls back to <c>default(TEnum)</c> (typically <c>Unknown</c>)
+/// when encountering unrecognized strings. Uses <c>snake_case</c> for JSON output.
 /// </summary>
 public partial class FallbackEnumConverter<TEnum> : JsonConverter<TEnum> where TEnum : struct, Enum
 {
-    [GeneratedRegex("([a-z])([A-Z])")]
+    [GeneratedRegex("([a-z0-9])([A-Z])")]
     private static partial Regex PascalCaseToSnakeCaseRegex();
 
     public override TEnum Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
@@ -20,36 +20,32 @@ public partial class FallbackEnumConverter<TEnum> : JsonConverter<TEnum> where T
             var value = reader.GetString();
             if (string.IsNullOrEmpty(value))
                 return default;
-            
-            // Try direct parse (handles PascalCase)
+
             if (Enum.TryParse<TEnum>(value, ignoreCase: true, out var directResult))
                 return directResult;
-            
-            // Try converting snake_case to PascalCase
+
             var pascalCase = ConvertSnakeCaseToPascalCase(value);
             if (Enum.TryParse<TEnum>(pascalCase, ignoreCase: true, out var pascalResult))
                 return pascalResult;
-            
-            // ✅ Fallback to first enum value (typically "Unknown")
-            Console.WriteLine($"Unknown {typeof(TEnum).Name}: '{value}' - defaulting to {default(TEnum)}");
+
             return default;
         }
-        
-        if (reader.TokenType == JsonTokenType.Number)
+
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var intValue))
         {
-            var intValue = reader.GetInt32();
-            if (Enum.IsDefined(typeof(TEnum), intValue))
-                return (TEnum)(object)intValue;
+            if (Enum.TryParse<TEnum>(intValue.ToString(System.Globalization.CultureInfo.InvariantCulture), out var numResult) &&
+                Enum.IsDefined(numResult))
+            {
+                return numResult;
+            }
         }
-        
+
         return default;
     }
 
     public override void Write(Utf8JsonWriter writer, TEnum value, JsonSerializerOptions options)
     {
-        // Convert to snake_case for output
-        var name = value.ToString();
-        var snakeCase = ConvertPascalCaseToSnakeCase(name);
+        var snakeCase = ConvertPascalCaseToSnakeCase(value.ToString());
         writer.WriteStringValue(snakeCase);
     }
 
@@ -57,26 +53,26 @@ public partial class FallbackEnumConverter<TEnum> : JsonConverter<TEnum> where T
     {
         if (string.IsNullOrEmpty(snakeCase))
             return snakeCase;
-        
+
         var parts = snakeCase.Split('_');
         for (int i = 0; i < parts.Length; i++)
         {
             if (parts[i].Length > 0)
             {
-                parts[i] = char.ToUpper(parts[i][0]) + 
-                          (parts[i].Length > 1 ? parts[i][1..].ToLower() : "");
+                parts[i] = char.ToUpperInvariant(parts[i][0]) +
+                           (parts[i].Length > 1 ? parts[i][1..].ToLowerInvariant() : string.Empty);
             }
         }
-        return string.Join("", parts);
+        return string.Concat(parts);
     }
 
     private static string ConvertPascalCaseToSnakeCase(string pascalCase)
     {
         if (string.IsNullOrEmpty(pascalCase))
             return pascalCase;
-        
+
         return PascalCaseToSnakeCaseRegex()
             .Replace(pascalCase, "$1_$2")
-            .ToLower();
+            .ToLowerInvariant();
     }
 }

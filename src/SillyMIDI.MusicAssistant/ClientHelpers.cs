@@ -4,35 +4,19 @@ namespace SillyMIDI.MusicAssistant;
 
 public static class ClientHelpers
 {
-    internal static MessageBase JustCommand(string command)
-    {
-        return new Message(command);
-    }
+    internal static Message JustCommand(string command) => new(command);
 
-    internal static MessageBase JustId(string command, string id, string idLabel = "item_id")
-    {
-        var m = new Message(command)
-        {
-            Args = new Dictionary<string, object>
-            {
-                { idLabel, id },
-            }
-        };
+    internal static Message JustId(string command, string id, string idLabel = "item_id")
+        => new Message(command).AddRequired(idLabel, id);
 
-        return m;
-    }
+    internal static Message JustId(string command, bool value, string label)
+        => new Message(command).Add(label, value);
 
-    internal static MessageBase IdAndProvider(string command, string id, string provider)
-    {
-        var m = new Message(command)
-        {
-            Args = new Dictionary<string, object>
-            {
-                { "item_id", id },
-                { "provider_instance_id_or_domain", provider }
-            }
-        };
+    internal static Message JustId(string command, int value, string label)
+        => new Message(command).Add(label, value);
 
-        return m;
-    }
+    internal static Message IdAndProvider(string command, string id, string provider)
+        => new Message(command)
+            .AddRequired("item_id", id)
+            .AddRequired("provider_instance_id_or_domain", provider);
 }

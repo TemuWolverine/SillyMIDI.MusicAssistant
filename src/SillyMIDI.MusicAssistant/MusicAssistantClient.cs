@@ -1,12 +1,19 @@
 ﻿using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using SillyMIDI.MusicAssistant.Models;
+using SillyMIDI.MusicAssistant.Models.Enums;
 
 namespace SillyMIDI.MusicAssistant;
 
-public class MusicAssistantClient
+/// <summary>
+/// Primary entry point for interacting with a Music Assistant server over WebSocket and/or HTTP RPC/REST.
+/// </summary>
+public class MusicAssistantClient : IMusicAssistantClient
 {
     /// <summary>
-    /// Shared JSON serializer options for all MassClient operations. AOT-compatible with snake_case naming.
+    /// Shared JSON serializer options for all Music Assistant operations. Trim/AOT-compatible with snake_case naming.
     /// </summary>
     internal static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -17,67 +24,328 @@ public class MusicAssistantClient
         WriteIndented = false
     };
 
-    internal string? Baseurl;
-    private MusicAssistantClientRpc? _rpcConnection;
+    private static readonly int[] SupportedImageSizes = [0, 80, 160, 256, 512, 1024];
+
+    private readonly MusicAssistantClientOptions _options;
+    private readonly ILoggerFactory _loggerFactory;
+    private Uri? _baseUri;
     private string? _token;
+    private MusicAssistantClientRpc? _rpcConnection;
     private MusicAssistantClientWs? _wsConnection;
+    private bool _disposed;
 
+    /// <inheritdoc />
+    public Uri? BaseUri => _baseUri;
+
+    /// <summary>Gets the configured options for this client.</summary>
+    public MusicAssistantClientOptions Options => _options;
+
+    /// <summary>Initializes a new unconfigured <see cref="MusicAssistantClient"/>.</summary>
     public MusicAssistantClient()
+        : this(new MusicAssistantClientOptions())
     {
-
-    }
-    public MusicAssistantClient(string baseurl)
-    {
-        Baseurl = GetJustHost(baseurl);
     }
 
+    /// <summary>Initializes a new <see cref="MusicAssistantClient"/> targeting <paramref name="baseUrl"/>.</summary>
+    public MusicAssistantClient(string baseUrl, MusicAssistantClientOptions? options = null)
+        : this(options ?? new MusicAssistantClientOptions())
+    {
+        if (!string.IsNullOrWhiteSpace(baseUrl))
+        {
+            SetBaseUrl(baseUrl);
+        }
+    }
+
+    /// <summary>Initializes a new <see cref="MusicAssistantClient"/> targeting <paramref name="baseUri"/>.</summary>
+    public MusicAssistantClient(Uri baseUri, MusicAssistantClientOptions? options = null)
+        : this(options ?? new MusicAssistantClientOptions())
+    {
+        ArgumentNullException.ThrowIfNull(baseUri);
+        SetBaseUri(baseUri);
+    }
+
+    /// <summary>Initializes a new <see cref="MusicAssistantClient"/> from <paramref name="options"/>.</summary>
+    public MusicAssistantClient(MusicAssistantClientOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _options = options;
+        _loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
+        _token = options.Token;
+        if (options.BaseUri is not null)
+        {
+            _baseUri = NormalizeBaseUri(options.BaseUri);
+        }
+    }
+
+    /// <inheritdoc />
     public string? GetToken() => _token;
 
+    /// <inheritdoc />
     public void SetToken(string token)
     {
         _token = token;
-
-        //Only set the token on the connections if they already exist
+        _options.Token = token;
         _rpcConnection?.SetToken(token);
         _wsConnection?.SetToken(token);
     }
 
-    private static string GetJustHost(string urlOrHost)
+    /// <inheritdoc />
+    public void SetBaseUrl(string baseUrl)
     {
-        if (Uri.TryCreate(urlOrHost, UriKind.Absolute, out var uri))
-        {
-            // If the port is not specified, use the default port for the scheme
-            int port = uri.IsDefaultPort ? (uri.Scheme == Uri.UriSchemeHttps ? 443 : 80) : uri.Port;
-            return $"{uri.Host}:{port}";
-        }
-        return urlOrHost;
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
+        var normalized = NormalizeBaseUri(baseUrl);
+        ApplyBaseUri(normalized);
     }
-    public void SetBaseUrl(string baseurl)
+
+    /// <inheritdoc />
+    public void SetBaseUri(Uri baseUri)
     {
-        Baseurl = GetJustHost(baseurl);
+        ArgumentNullException.ThrowIfNull(baseUri);
+        var normalized = NormalizeBaseUri(baseUri);
+        ApplyBaseUri(normalized);
+    }
+
+    private void ApplyBaseUri(Uri normalized)
+    {
+        _baseUri = normalized;
+        _options.BaseUri = normalized;
         _rpcConnection?.SetUrl(GetRpcUrl());
         _wsConnection?.SetUrl(GetWebSocketUrl());
     }
 
+    /// <inheritdoc />
     public MusicAssistantClientRpc WithRpc()
     {
-        return _rpcConnection ??= new MusicAssistantClientRpc(this, GetRpcUrl());
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_rpcConnection is null)
+        {
+            _rpcConnection = new MusicAssistantClientRpc(this, GetRpcUrlOrEmpty(), _options);
+            if (!string.IsNullOrEmpty(_token))
+            {
+                _rpcConnection.SetToken(_token);
+            }
+        }
+        return _rpcConnection;
     }
 
+    /// <inheritdoc />
     public MusicAssistantClientWs WithWs()
     {
-        return _wsConnection ??= new MusicAssistantClientWs(this, GetWebSocketUrl());
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_wsConnection is null)
+        {
+            _wsConnection = new MusicAssistantClientWs(this, GetWebSocketUrlOrEmpty(), _options, _loggerFactory.CreateLogger<MusicAssistantClientWs>());
+            if (!string.IsNullOrEmpty(_token))
+            {
+                _wsConnection.SetToken(_token);
+            }
+        }
+        return _wsConnection;
     }
 
-    internal string GetRpcUrl()
-    {
-        // WebSocket is on the same port as HTTP, just different protocol
-        return $"http://{Baseurl}/api";
-    }
+    /// <summary>Gets the normalized HTTP(S) RPC endpoint URL (<c>{base}/api</c>).</summary>
+    internal string GetRpcUrl() => GetRestUrl("api");
 
+    /// <summary>Gets the normalized WS(S) endpoint URL (<c>{base}/ws</c>).</summary>
     internal string GetWebSocketUrl()
     {
-        // WebSocket is on the same port as HTTP, just different protocol
-        return $"ws://{Baseurl}/ws";
+        var baseUri = _baseUri ?? throw new InvalidOperationException("Base URL has not been configured.");
+        var wsScheme = baseUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
+        var path = baseUri.AbsolutePath.TrimEnd('/');
+        return $"{wsScheme}://{baseUri.Authority}{path}/ws";
+    }
+
+    /// <summary>Builds an HTTP(S) REST URL relative to the configured base URI (preserving reverse-proxy path prefixes).</summary>
+    internal string GetRestUrl(string relativePath)
+    {
+        var baseUri = _baseUri ?? throw new InvalidOperationException("Base URL has not been configured.");
+        var basePath = baseUri.AbsolutePath.TrimEnd('/');
+        var rel = relativePath.TrimStart('/');
+        return $"{baseUri.Scheme}://{baseUri.Authority}{basePath}/{rel}";
+    }
+
+    private string GetRpcUrlOrEmpty() => _baseUri is null ? string.Empty : GetRpcUrl();
+    private string GetWebSocketUrlOrEmpty() => _baseUri is null ? string.Empty : GetWebSocketUrl();
+
+    /// <inheritdoc />
+    public string? GetImageUrl(MediaItemBase? item, int size = 256)
+    {
+        if (item is null)
+            return null;
+
+        var image = item.Image;
+        if (image is null && item.Metadata?.Images is { Count: > 0 } images)
+        {
+            image = images.FirstOrDefault(i => i.Type == ImageType.Thumb) ?? images[0];
+        }
+
+        return GetImageUrl(image, size);
+    }
+
+    /// <inheritdoc />
+    public string? GetImageUrl(Image? image, int size = 256)
+    {
+        if (image is null || string.IsNullOrWhiteSpace(image.Path))
+            return null;
+
+        var path = image.Path.Trim();
+        if (image.RemotelyAccessible &&
+            Uri.TryCreate(path, UriKind.Absolute, out var absUri) &&
+            (absUri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+             absUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+        {
+            return absUri.ToString();
+        }
+
+        if (_baseUri is null)
+        {
+            return Uri.TryCreate(path, UriKind.Absolute, out var fallbackUri) ? fallbackUri.ToString() : null;
+        }
+
+        var normalizedSize = NormalizeImageSize(size);
+        if (!string.IsNullOrWhiteSpace(image.ProxyId))
+        {
+            return GetRestUrl($"imageproxy/{Uri.EscapeDataString(image.ProxyId.Trim())}?size={normalizedSize}");
+        }
+
+        var provider = string.IsNullOrWhiteSpace(image.Provider) ? "builtin" : image.Provider.Trim();
+        return GetRestUrl($"imageproxy?path={Uri.EscapeDataString(path)}&provider={Uri.EscapeDataString(provider)}&size={normalizedSize}");
+    }
+
+    /// <inheritdoc />
+    public string? GetImageUrl(CurrentMedia? media, int size = 256)
+    {
+        if (media is null || string.IsNullOrWhiteSpace(media.ImageUrl))
+            return null;
+
+        var url = media.ImageUrl.Trim();
+        if (Uri.TryCreate(url, UriKind.Absolute, out var abs) &&
+            (abs.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+             abs.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+        {
+            return NormalizeProxySizeQuery(abs.ToString());
+        }
+
+        if (_baseUri is null)
+            return null;
+
+        return NormalizeProxySizeQuery(GetRestUrl(url));
+    }
+
+    /// <summary>Normalizes a string URL or host:port into a canonical HTTP/HTTPS base <see cref="Uri"/>.</summary>
+    public static Uri NormalizeBaseUri(string urlOrHost)
+    {
+        var trimmed = urlOrHost.Trim();
+        if (!trimmed.Contains("://", StringComparison.Ordinal))
+        {
+            trimmed = $"http://{trimmed}";
+        }
+
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        {
+            throw new ArgumentException($"Invalid Music Assistant server URL: '{urlOrHost}'.", nameof(urlOrHost));
+        }
+
+        return NormalizeBaseUri(uri);
+    }
+
+    /// <summary>Normalizes a <see cref="Uri"/> (mapping ws→http and wss→https) while preserving authority and path prefix.</summary>
+    public static Uri NormalizeBaseUri(Uri uri)
+    {
+        var scheme = uri.Scheme.ToLowerInvariant() switch
+        {
+            "ws" => Uri.UriSchemeHttp,
+            "wss" => Uri.UriSchemeHttps,
+            "http" => Uri.UriSchemeHttp,
+            "https" => Uri.UriSchemeHttps,
+            _ => throw new ArgumentException($"Unsupported URI scheme '{uri.Scheme}'. Expected http, https, ws, or wss.", nameof(uri))
+        };
+
+        var builder = new UriBuilder(uri)
+        {
+            Scheme = scheme,
+            Path = uri.AbsolutePath.TrimEnd('/'),
+            Query = string.Empty,
+            Fragment = string.Empty
+        };
+
+        if (uri.IsDefaultPort)
+        {
+            builder.Port = -1;
+        }
+
+        return builder.Uri;
+    }
+
+    /// <summary>Snaps an image size to the nearest supported Music Assistant imageproxy size.</summary>
+    public static int NormalizeImageSize(int size)
+    {
+        if (size <= 0)
+            return 0;
+
+        foreach (var candidate in SupportedImageSizes)
+        {
+            if (candidate > 0 && size <= candidate)
+                return candidate;
+        }
+
+        return SupportedImageSizes[^1];
+    }
+
+    private static string NormalizeProxySizeQuery(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !uri.AbsolutePath.Contains("/imageproxy", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrEmpty(uri.Query))
+        {
+            return url;
+        }
+
+        var segments = uri.Query.TrimStart('?').Split('&');
+        var changed = false;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            if (segments[i].StartsWith("size=", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(segments[i].AsSpan(5), out var parsed))
+            {
+                var normalized = NormalizeImageSize(parsed);
+                if (normalized != parsed)
+                {
+                    segments[i] = $"size={normalized}";
+                    changed = true;
+                }
+            }
+        }
+
+        return changed
+            ? $"{uri.GetLeftPart(UriPartial.Path)}?{string.Join("&", segments)}{uri.Fragment}"
+            : url;
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        _wsConnection?.Dispose();
+        _rpcConnection?.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        if (_wsConnection is not null)
+        {
+            await _wsConnection.DisposeAsync().ConfigureAwait(false);
+        }
+        _rpcConnection?.Dispose();
+        GC.SuppressFinalize(this);
     }
 }

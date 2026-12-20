@@ -1,63 +1,284 @@
-﻿using System.Text.Json;
+﻿using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using SillyMIDI.MusicAssistant.Messages;
+using SillyMIDI.MusicAssistant.Models;
+using SillyMIDI.MusicAssistant.Models.Auth;
 
 namespace SillyMIDI.MusicAssistant;
 
-public class MusicAssistantClientRpc(MusicAssistantClient parentClient, string baseurl)
+/// <summary>
+/// HTTP RPC and REST transport client for the Music Assistant server API.
+/// </summary>
+public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 {
-    internal readonly MusicAssistantClient parent = parentClient;
-    private string _baseurl = baseurl;
-    private readonly HttpClient client = new();
+    internal readonly MusicAssistantClient Parent;
+    private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
+    private readonly MusicAssistantClientOptions _options;
+    private string _baseUrl;
     private string? _token;
-    internal void SetToken(string token)
-    {
-        _token = token;
-        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _token);
-    }
+    private bool _disposed;
 
-    internal void SetUrl(string url)
+    public MusicAssistantClientRpc(MusicAssistantClient parentClient, string baseUrl, MusicAssistantClientOptions? options = null)
     {
-        _baseurl = url;
-    }
-
-    /// <summary>
-    /// Sends an RPC message to the Music Assistant API and deserializes the response.
-    /// </summary>
-    /// <typeparam name="T">The expected response type.</typeparam>
-    /// <param name="message">The message to send.</param>
-    /// <returns>The deserialized response of type <typeparamref name="T"/>, or null if deserialization fails.</returns>
-    public async Task<T?> Send<T>(MessageBase message)
-    {
-        //Build request
-        var request = new HttpRequestMessage(HttpMethod.Post, _baseurl)
+        Parent = parentClient;
+        _baseUrl = baseUrl;
+        _options = options ?? parentClient.Options;
+        if (_options.HttpClient is not null)
         {
-            Content = new StringContent(message.ToJson())
-        };
+            _httpClient = _options.HttpClient;
+            _ownsHttpClient = false;
+        }
+        else
+        {
+            _httpClient = new HttpClient();
+            _ownsHttpClient = true;
+        }
+    }
 
-        //Send request
-        var response = await client.SendAsync(request);
+    internal void SetToken(string token) => _token = token;
 
-        //Convert response to T 
-        var responseBody = await response.Content.ReadAsStringAsync();
+    internal void SetUrl(string url) => _baseUrl = url;
+
+    /// <inheritdoc />
+    public Task<T?> SendAsync<T>(MessageBase message, CancellationToken cancellationToken = default)
+    {
         if (MusicAssistantJsonContext.Default.GetTypeInfo(typeof(T)) is not JsonTypeInfo<T> typeInfo)
-            throw new NotSupportedException($"Type {typeof(T)} is not registered in {nameof(MusicAssistantJsonContext)}.");
+        {
+            throw new NotSupportedException($"Type '{typeof(T).FullName}' is not registered in {nameof(MusicAssistantJsonContext)}.");
+        }
+
+        return SendAsync(message, typeInfo, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<T?> SendAsync<T>(MessageBase message, JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(message);
+        EnsureBaseUrlConfigured();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, _baseUrl)
+        {
+            Content = new StringContent(message.ToJson(), Encoding.UTF8, "application/json")
+        };
+        ApplyAuthorizationHeader(request);
+
+        using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        var responseBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+
+        EnsureSuccess(response, responseBody, message.Command);
+
+        if (string.IsNullOrWhiteSpace(responseBody) || string.Equals(responseBody.Trim(), "null", StringComparison.OrdinalIgnoreCase))
+        {
+            return default;
+        }
 
         return JsonSerializer.Deserialize(responseBody, typeInfo);
     }
 
-    public async Task Send(MessageBase message)
+    /// <inheritdoc />
+    public async Task SendAsync(MessageBase message, CancellationToken cancellationToken = default)
     {
-        //Build request
-        var request = new HttpRequestMessage(HttpMethod.Post, _baseurl)
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(message);
+        EnsureBaseUrlConfigured();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, _baseUrl)
         {
-            Content = new StringContent(message.ToJson())
+            Content = new StringContent(message.ToJson(), Encoding.UTF8, "application/json")
+        };
+        ApplyAuthorizationHeader(request);
+
+        using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        var responseBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+
+        EnsureSuccess(response, responseBody, message.Command);
+    }
+
+    /// <summary>Calls the REST <c>GET /info</c> endpoint.</summary>
+    public async Task<ServerInfo?> GetServerInfoRestAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var url = Parent.GetRestUrl("info");
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuthorizationHeader(request);
+
+        using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        EnsureSuccess(response, body, "GET /info");
+
+        return JsonSerializer.Deserialize(body, MusicAssistantJsonContext.Default.ServerInfo);
+    }
+
+    /// <summary>Calls the REST <c>GET /auth/providers</c> endpoint.</summary>
+    public async Task<JsonElement> GetAuthProvidersRestAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var url = Parent.GetRestUrl("auth/providers");
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+
+        using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        EnsureSuccess(response, body, "GET /auth/providers");
+
+        return JsonSerializer.Deserialize(body, MusicAssistantJsonContext.Default.JsonElement);
+    }
+
+    /// <summary>Calls the REST <c>POST /auth/login</c> endpoint to authenticate with username and password.</summary>
+    public async Task<RestAuthResponse?> LoginRestAsync(
+        string username,
+        string password,
+        string providerId = "builtin",
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+
+        var url = Parent.GetRestUrl("auth/login");
+        var payload = new RestLoginRequest
+        {
+            ProviderId = providerId,
+            Credentials = new Dictionary<string, string>
+            {
+                ["username"] = username,
+                ["password"] = password
+            }
         };
 
-        //Send request
-        var response = await client.SendAsync(request);
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(payload, MusicAssistantJsonContext.Default.RestLoginRequest),
+                Encoding.UTF8,
+                "application/json")
+        };
 
-        //Convert response to T 
-        _ = await response.Content.ReadAsStringAsync();
+        using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        EnsureSuccess(response, body, "POST /auth/login");
+
+        return JsonSerializer.Deserialize(body, MusicAssistantJsonContext.Default.RestAuthResponse);
+    }
+
+    /// <summary>Calls the REST <c>POST /setup</c> endpoint for initial server onboarding (when no users exist).</summary>
+    public async Task<RestAuthResponse?> SetupRestAsync(
+        string username,
+        string password,
+        string? displayName = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentNullException.ThrowIfNull(password);
+
+        var url = Parent.GetRestUrl("setup");
+        var payload = new RestSetupRequest
+        {
+            Username = username,
+            Password = password,
+            DisplayName = displayName
+        };
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(payload, MusicAssistantJsonContext.Default.RestSetupRequest),
+                Encoding.UTF8,
+                "application/json")
+        };
+
+        using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        EnsureSuccess(response, body, "POST /setup");
+
+        return JsonSerializer.Deserialize(body, MusicAssistantJsonContext.Default.RestAuthResponse);
+    }
+
+    private void ApplyAuthorizationHeader(HttpRequestMessage request)
+    {
+        var token = _token ?? Parent.GetToken();
+        if (!string.IsNullOrEmpty(token))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+    }
+
+    private void EnsureBaseUrlConfigured()
+    {
+        if (string.IsNullOrWhiteSpace(_baseUrl))
+        {
+            _baseUrl = Parent.GetRpcUrl();
+        }
+    }
+
+    private CancellationTokenSource CreateLinkedTimeoutCts(CancellationToken cancellationToken)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (_options.DefaultRequestTimeout > TimeSpan.Zero && _options.DefaultRequestTimeout != Timeout.InfiniteTimeSpan)
+        {
+            cts.CancelAfter(_options.DefaultRequestTimeout);
+        }
+        return cts;
+    }
+
+    private static void EnsureSuccess(HttpResponseMessage response, string body, string command)
+    {
+        if (response.IsSuccessStatusCode)
+            return;
+
+        string? details = null;
+        int? errorCode = null;
+        if (!string.IsNullOrWhiteSpace(body))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    if (doc.RootElement.TryGetProperty("error_code", out var ec) && ec.TryGetInt32(out var code))
+                        errorCode = code;
+                    if (doc.RootElement.TryGetProperty("details", out var d))
+                        details = d.GetString() ?? d.GetRawText();
+                    else if (doc.RootElement.TryGetProperty("error", out var e))
+                        details = e.GetString() ?? e.GetRawText();
+                    else if (doc.RootElement.TryGetProperty("message", out var m))
+                        details = m.GetString() ?? m.GetRawText();
+                }
+            }
+            catch (JsonException)
+            {
+                details = body;
+            }
+        }
+
+        var message = details is not null
+            ? $"Music Assistant RPC command '{command}' failed with HTTP {(int)response.StatusCode}: {details}"
+            : $"Music Assistant RPC command '{command}' failed with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).";
+
+        throw new MusicAssistantException(message, command, errorCode, details, response.StatusCode);
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        if (_ownsHttpClient)
+        {
+            _httpClient.Dispose();
+        }
+        GC.SuppressFinalize(this);
     }
 }

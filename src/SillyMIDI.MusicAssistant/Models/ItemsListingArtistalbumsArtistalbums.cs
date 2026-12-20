@@ -5,5 +5,5 @@ namespace SillyMIDI.MusicAssistant.Models;
 public class ItemsListingArtistalbumsArtistalbums
 {
     [JsonPropertyName("sortBy")]
-    public string SortBy { get; set; }
+    public string? SortBy { get; set; }
 }

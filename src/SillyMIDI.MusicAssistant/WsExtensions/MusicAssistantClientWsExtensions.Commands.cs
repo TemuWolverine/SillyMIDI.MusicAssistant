@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SillyMIDI.MusicAssistant.Generators.Attributes;
 using SillyMIDI.MusicAssistant.Messages;
 using SillyMIDI.MusicAssistant.Responses;
@@ -7,30 +8,51 @@ namespace SillyMIDI.MusicAssistant.WsExtensions;
 public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>
-    /// Executes a Music Assistant command that does not yet have a dedicated, strongly typed extension method.
+    /// Executes an arbitrary Music Assistant command using pre-serialized <see cref="JsonElement"/> arguments (100% trim/AOT-safe).
     /// </summary>
-    /// <remarks>
-    /// The OpenAPI <c>/api</c> operation deliberately leaves command results unconstrained. This method
-    /// preserves that result as a <see cref="System.Text.Json.JsonElement"/> instead of deserializing it
-    /// to <see cref="object"/> and losing its JSON shape. Use the command name and argument names listed
-    /// in the Commands Reference.
-    /// </remarks>
     [ToRpc]
     public static async Task<JsonElementResponse> ExecuteCommandAsync(
         this MusicAssistantClientWs c,
         string command,
-        IReadOnlyDictionary<string, object?>? args = null)
+        IReadOnlyDictionary<string, JsonElement>? args = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
 
         var m = new Message(command);
         if (args is { Count: > 0 })
         {
-            m.Args = args
-                .Where(argument => argument.Value is not null)
-                .ToDictionary(argument => argument.Key, argument => argument.Value!);
+            foreach (var kv in args)
+            {
+                m.SetArg(kv.Key, kv.Value);
+            }
         }
 
-        return await SendAsync<JsonElementResponse>(c, m);
+        return await SendAsync<JsonElementResponse>(c, m, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Executes an arbitrary Music Assistant command with primitive/common arguments converted to <see cref="JsonElement"/> without reflection.
+    /// </summary>
+    public static Task<JsonElementResponse> ExecuteCommandAsync(
+        this MusicAssistantClientWs c,
+        string command,
+        IReadOnlyDictionary<string, object?> args,
+        CancellationToken cancellationToken = default)
+    {
+        Dictionary<string, JsonElement>? converted = null;
+        if (args is { Count: > 0 })
+        {
+            converted = new Dictionary<string, JsonElement>(args.Count);
+            foreach (var kv in args)
+            {
+                if (MessageBuilder.TryToJsonElement(kv.Value, out var element))
+                {
+                    converted[kv.Key] = element;
+                }
+            }
+        }
+
+        return c.ExecuteCommandAsync(command, converted, cancellationToken);
     }
 }

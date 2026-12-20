@@ -93,7 +93,7 @@
           "System.Runtime.CompilerServices.Unsafe": "6.1.2"
         }
       },
-      "SillyMIDI.musicassistant.generators.attributes": {
+      "sillymidi.musicassistant.generators.attributes": {
         "type": "Project"
       },
       "Microsoft.CodeAnalysis.Analyzers": {

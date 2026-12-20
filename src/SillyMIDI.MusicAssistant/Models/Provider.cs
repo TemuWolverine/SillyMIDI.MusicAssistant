@@ -5,10 +5,10 @@ namespace SillyMIDI.MusicAssistant.Models;
 public class Provider
 {
     [JsonPropertyName("provider_id")]
-    public string ProviderId { get; set; }
+    public string? ProviderId { get; set; }
 
     [JsonPropertyName("provider_type")]
-    public string ProviderType { get; set; }
+    public string? ProviderType { get; set; }
 
     [JsonPropertyName("requires_redirect")]
     public bool RequiresRedirect { get; set; }

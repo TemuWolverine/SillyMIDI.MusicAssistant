@@ -1,21 +1,54 @@
 ﻿using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace SillyMIDI.MusicAssistant.Messages;
 
+/// <summary>
+/// Base envelope for all Music Assistant command messages.
+/// Arguments are stored as <see cref="JsonElement"/> values so serialization is 100% trim/AOT-safe.
+/// </summary>
 public abstract class MessageBase(string command)
 {
-    [JsonPropertyName("args")] public Dictionary<string, object>? Args { get; set; }
-    [JsonPropertyName("message_id")] public string MessageId { get; set; } = Guid.NewGuid().ToString();
-    [JsonPropertyName("command")] public string Command { get; set; } = command;
+    [JsonPropertyName("args")]
+    public Dictionary<string, JsonElement>? Args { get; set; }
 
+    [JsonPropertyName("message_id")]
+    public string MessageId { get; set; } = Guid.NewGuid().ToString();
+
+    [JsonPropertyName("command")]
+    public string Command { get; set; } = command;
+
+    /// <summary>
+    /// Adds a strongly typed argument using the supplied source-generated <see cref="JsonTypeInfo{T}"/>.
+    /// </summary>
+    public MessageBase SetArg<T>(string name, T value, JsonTypeInfo<T> typeInfo)
+    {
+        Args ??= new Dictionary<string, JsonElement>();
+        Args[name] = JsonSerializer.SerializeToElement(value, typeInfo);
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a pre-serialized <see cref="JsonElement"/> argument.
+    /// </summary>
+    public MessageBase SetArg(string name, JsonElement value)
+    {
+        Args ??= new Dictionary<string, JsonElement>();
+        Args[name] = value;
+        return this;
+    }
+
+    /// <summary>
+    /// Serializes this message using <see cref="MusicAssistantJsonContext"/> (trim/AOT-safe).
+    /// </summary>
     public string ToJson()
     {
         return this switch
         {
             Message msg => JsonSerializer.Serialize(msg, MusicAssistantJsonContext.Default.Message),
             Auth auth => JsonSerializer.Serialize(auth, MusicAssistantJsonContext.Default.Auth),
-            _ => JsonSerializer.Serialize(this, MusicAssistantJsonContext.Default.GetTypeInfo(this.GetType())!)
+            _ => throw new NotSupportedException($"Message type '{GetType().FullName}' is not registered in {nameof(MusicAssistantJsonContext)}.")
         };
     }
 }

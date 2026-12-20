@@ -1,7 +1,10 @@
-﻿using SillyMIDI.MusicAssistant.Models;
+﻿using System.Text.Json;
 
 namespace SillyMIDI.MusicAssistant.Responses;
 
-public class TempResponse : ResponseBase<object>
+/// <summary>
+/// Legacy unconstrained response envelope backed by <see cref="JsonElement"/> for trim/AOT safety.
+/// </summary>
+public class TempResponse : ResponseBase<JsonElement>
 {
 }

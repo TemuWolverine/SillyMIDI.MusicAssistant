@@ -1,15 +1,6 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Text.Json.Serialization;
-using System.Threading.Tasks;
+﻿namespace SillyMIDI.MusicAssistant.Models;
 
-namespace SillyMIDI.MusicAssistant.Models
+public class Wave_Form
 {
-    public class Wave_Form
-    {
-        public List<double> Wave { get; set; }
-    }
-
+    public List<double>? Wave { get; set; }
 }

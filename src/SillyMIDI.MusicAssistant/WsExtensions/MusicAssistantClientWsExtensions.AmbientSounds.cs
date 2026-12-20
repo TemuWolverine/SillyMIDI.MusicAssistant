@@ -1,51 +1,33 @@
+#nullable enable
+using System.Text.Json;
 using SillyMIDI.MusicAssistant.Generators.Attributes;
 using SillyMIDI.MusicAssistant.Messages;
+using SillyMIDI.MusicAssistant.Models;
+using SillyMIDI.MusicAssistant.Models.Auth;
+using SillyMIDI.MusicAssistant.Models.Enums;
 using SillyMIDI.MusicAssistant.Responses;
 
 namespace SillyMIDI.MusicAssistant.WsExtensions;
 
 public static partial class MusicAssistantClientWsExtensions
 {
-    /// <summary>
-    /// Adds a custom ambient sound by stream URL.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="url">Stream URL of the ambient sound.</param>
-    /// <param name="name">Display name.</param>
-    /// <returns>A task that represents the asynchronous operation, returning a <see cref="SoundEffectResponse"/>.</returns>
+    /// <summary>Add a custom ambient sound by stream URL.</summary>
     [ToRpc]
-    public static async Task<SoundEffectResponse> AddAmbientSoundAsync(this MusicAssistantClientWs c, string url, string name)
+    public static async Task<SoundEffectResponse> AmbientSoundsAddSoundAsync(this MusicAssistantClientWs c, string url, string name, CancellationToken cancellationToken = default)
     {
-        var m = new Message(Commands.AmbientAddSound)
-        {
-            Args = new Dictionary<string, object>
-            {
-                { "url", url },
-                { "name", name }
-            }
-        };
-
-        return await SendAsync<SoundEffectResponse>(c, m);
+        var m = new Message(Commands.AmbientSoundsAddSound);
+        m.AddRequired("url", url);
+        m.AddRequired("name", name);
+        return await SendAsync<SoundEffectResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Removes a previously added custom ambient sound.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="url">Stream URL of the ambient sound to remove.</param>
-    /// <returns>A task that represents the asynchronous operation, returning a <see cref="TempResponse"/>.</returns>
+    /// <summary>Remove a previously added custom ambient sound.</summary>
     [ToRpc]
-    public static async Task<TempResponse> RemoveAmbientSoundAsync(this MusicAssistantClientWs c, string url)
+    public static async Task AmbientSoundsRemoveSoundAsync(this MusicAssistantClientWs c, string url, CancellationToken cancellationToken = default)
     {
-        var m = new Message(Commands.AmbientRemoveSound)
-        {
-            Args = new Dictionary<string, object>
-            {
-                { "url", url }
-            }
-        };
-
-        return await SendAsync<TempResponse>(c, m);
+        var m = new Message(Commands.AmbientSoundsRemoveSound);
+        m.AddRequired("url", url);
+        await SendCommandAsync(c, m, cancellationToken).ConfigureAwait(false);
     }
+
 }
-

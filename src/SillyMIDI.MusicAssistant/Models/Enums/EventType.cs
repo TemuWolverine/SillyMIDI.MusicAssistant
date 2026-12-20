@@ -21,5 +21,9 @@ public enum EventType
     MediaItemPlayed,
     ProvidersUpdated,
     SyncTasksUpdated,
+    TasksUpdated,
+    AuthSessionRevoked,
+    CoreStateUpdated,
+    DashboardSessionUpdated,
     ApplicationShutdown
 }

@@ -1,163 +1,82 @@
+#nullable enable
+using System.Text.Json;
 using SillyMIDI.MusicAssistant.Generators.Attributes;
 using SillyMIDI.MusicAssistant.Messages;
+using SillyMIDI.MusicAssistant.Models;
+using SillyMIDI.MusicAssistant.Models.Auth;
+using SillyMIDI.MusicAssistant.Models.Enums;
 using SillyMIDI.MusicAssistant.Responses;
 
 namespace SillyMIDI.MusicAssistant.WsExtensions;
 
 public static partial class MusicAssistantClientWsExtensions
 {
-    /// <summary>
-    /// Returns the track count and approximate total duration for the given rules.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="rules">SmartPlaylistRules dictionary/object.</param>
-    /// <returns>A task returning the count and duration summary.</returns>
+    /// <summary>Return the track count and approximate total duration for the given rules.</summary>
     [ToRpc]
-    public static async Task<JsonElementResponse> SmartPlaylistsCountTracksAsync(this MusicAssistantClientWs c, object rules)
+    public static async Task<JsonElementResponse> SmartPlaylistsCountTracksAsync(this MusicAssistantClientWs c, Dictionary<string, JsonElement> rules, CancellationToken cancellationToken = default)
     {
-        var m = new Message(Commands.SmartPlaylistsCountTracks)
-        {
-            Args = new Dictionary<string, object>
-            {
-                { "rules", rules }
-            }
-        };
-
-        return await SendAsync<JsonElementResponse>(c, m);
+        var m = new Message(Commands.SmartPlaylistsCountTracks);
+        m.Add("rules", rules, MusicAssistantJsonContext.Default.DictionaryStringJsonElement);
+        return await SendAsync<JsonElementResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Creates a new smart playlist with the given rules.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="name">Name for the new playlist.</param>
-    /// <param name="rules">Dictionary of SmartPlaylistRules fields.</param>
-    /// <param name="isDynamic">If true, tracks are re-evaluated fresh on each play.</param>
-    /// <returns>A task returning the created <see cref="PlaylistResponse"/>.</returns>
+    /// <summary>Create a new smart playlist with the given rules.</summary>
     [ToRpc]
-    public static async Task<PlaylistResponse> CreateSmartPlaylistAsync(this MusicAssistantClientWs c, string name, object rules, bool? isDynamic = null)
+    public static async Task<PlaylistResponse> SmartPlaylistsCreateAsync(this MusicAssistantClientWs c, string name, Dictionary<string, JsonElement> rules, bool? isDynamic = null, CancellationToken cancellationToken = default)
     {
-        var args = new Dictionary<string, object>
-        {
-            { "name", name },
-            { "rules", rules }
-        };
-
-        if (isDynamic.HasValue)
-        {
-            args.Add("is_dynamic", isDynamic.Value);
-        }
-
-        var m = new Message(Commands.SmartPlaylistsCreate)
-        {
-            Args = args
-        };
-
-        return await SendAsync<PlaylistResponse>(c, m);
+        var m = new Message(Commands.SmartPlaylistsCreate);
+        m.AddRequired("name", name);
+        m.Add("rules", rules, MusicAssistantJsonContext.Default.DictionaryStringJsonElement);
+        m.Add("is_dynamic", isDynamic);
+        return await SendAsync<PlaylistResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Evaluates rules once and creates a static (non-dynamic) builtin playlist.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="name">Name for the new playlist.</param>
-    /// <param name="rules">Dictionary of SmartPlaylistRules fields.</param>
-    /// <param name="count">Optional track count override.</param>
-    /// <returns>A task returning the generated <see cref="PlaylistResponse"/>.</returns>
+    /// <summary>Evaluate rules once and create a static (non-dynamic) builtin playlist.</summary>
     [ToRpc]
-    public static async Task<PlaylistResponse> GenerateSmartPlaylistAsync(this MusicAssistantClientWs c, string name, object rules, int? count = null)
+    public static async Task<PlaylistResponse> SmartPlaylistsGenerateAsync(this MusicAssistantClientWs c, string name, Dictionary<string, JsonElement> rules, int? count = null, CancellationToken cancellationToken = default)
     {
-        var args = new Dictionary<string, object>
-        {
-            { "name", name },
-            { "rules", rules }
-        };
-
-        if (count.HasValue)
-        {
-            args.Add("count", count.Value);
-        }
-
-        var m = new Message(Commands.SmartPlaylistsGenerate)
-        {
-            Args = args
-        };
-
-        return await SendAsync<PlaylistResponse>(c, m);
+        var m = new Message(Commands.SmartPlaylistsGenerate);
+        m.AddRequired("name", name);
+        m.Add("rules", rules, MusicAssistantJsonContext.Default.DictionaryStringJsonElement);
+        m.Add("count", count);
+        return await SendAsync<PlaylistResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Returns the smart playlist rules for the given playlist ID.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="playlistId">Provider playlist ID (UUID) or library DB ID.</param>
-    /// <returns>A task returning the rules as a JSON element.</returns>
+    /// <summary>Return the smart playlist rules for the given playlist id.</summary>
     [ToRpc]
-    public static async Task<JsonElementResponse> GetSmartPlaylistRulesAsync(this MusicAssistantClientWs c, string playlistId)
+    public static async Task<JsonElementResponse> SmartPlaylistsGetRulesAsync(this MusicAssistantClientWs c, string playlistId, CancellationToken cancellationToken = default)
     {
-        return await SendAsync<JsonElementResponse>(c, ClientHelpers.JustId(Commands.SmartPlaylistsGetRules, playlistId, "playlist_id"));
+        var m = new Message(Commands.SmartPlaylistsGetRules);
+        m.AddRequired("playlist_id", playlistId);
+        return await SendAsync<JsonElementResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Returns a list of all smart playlist IDs and their rule summaries.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <returns>A task returning the list of smart playlists.</returns>
+    /// <summary>Return list of all smart playlist IDs and their rule summaries.</summary>
     [ToRpc]
-    public static async Task<JsonElementResponse> GetSmartPlaylistsListAsync(this MusicAssistantClientWs c)
+    public static async Task<JsonElementResponse> SmartPlaylistsListAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.SmartPlaylistsList);
-        return await SendAsync<JsonElementResponse>(c, m);
+        return await SendAsync<JsonElementResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Returns a preview of tracks matching the given rules.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="rules">SmartPlaylistRules fields as dictionary.</param>
-    /// <param name="limit">Maximum number of preview tracks to return.</param>
-    /// <returns>A task returning the preview tracks.</returns>
+    /// <summary>Return a preview of tracks matching the given rules.</summary>
     [ToRpc]
-    public static async Task<JsonElementResponse> PreviewSmartPlaylistTracksAsync(this MusicAssistantClientWs c, object rules, int? limit = null)
+    public static async Task<JsonElementResponse> SmartPlaylistsPreviewTracksAsync(this MusicAssistantClientWs c, Dictionary<string, JsonElement> rules, int? limit = null, CancellationToken cancellationToken = default)
     {
-        var args = new Dictionary<string, object>
-        {
-            { "rules", rules }
-        };
-
-        if (limit.HasValue)
-        {
-            args.Add("limit", limit.Value);
-        }
-
-        var m = new Message(Commands.SmartPlaylistsPreviewTracks)
-        {
-            Args = args
-        };
-
-        return await SendAsync<JsonElementResponse>(c, m);
+        var m = new Message(Commands.SmartPlaylistsPreviewTracks);
+        m.Add("rules", rules, MusicAssistantJsonContext.Default.DictionaryStringJsonElement);
+        m.Add("limit", limit);
+        return await SendAsync<JsonElementResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Updates the rules for an existing smart playlist.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="playlistId">Provider playlist ID (UUID) or library DB ID.</param>
-    /// <param name="rules">Updated SmartPlaylistRules fields as dictionary.</param>
-    /// <returns>A task representing the operation outcome.</returns>
+    /// <summary>Update the rules for an existing smart playlist.</summary>
     [ToRpc]
-    public static async Task<TempResponse> UpdateSmartPlaylistRulesAsync(this MusicAssistantClientWs c, string playlistId, object rules)
+    public static async Task SmartPlaylistsUpdateRulesAsync(this MusicAssistantClientWs c, string playlistId, Dictionary<string, JsonElement> rules, CancellationToken cancellationToken = default)
     {
-        var m = new Message(Commands.SmartPlaylistsUpdateRules)
-        {
-            Args = new Dictionary<string, object>
-            {
-                { "playlist_id", playlistId },
-                { "rules", rules }
-            }
-        };
-
-        return await SendAsync<TempResponse>(c, m);
+        var m = new Message(Commands.SmartPlaylistsUpdateRules);
+        m.AddRequired("playlist_id", playlistId);
+        m.Add("rules", rules, MusicAssistantJsonContext.Default.DictionaryStringJsonElement);
+        await SendCommandAsync(c, m, cancellationToken).ConfigureAwait(false);
     }
+
 }
-

@@ -1,8 +1,8 @@
 ﻿namespace SillyMIDI.MusicAssistant.Messages;
 
-public class Auth : MessageBase
+/// <summary>
+/// WebSocket authentication command message.
+/// </summary>
+public class Auth() : MessageBase(Commands.Auth)
 {
-    public Auth() : base(Commands.Auth)
-    {
-    }
 }

@@ -1,4 +1,4 @@
-﻿namespace SillyMIDI.MusicAssistant.Messages;
+namespace SillyMIDI.MusicAssistant.Messages;
 
 public static partial class Commands
 {
@@ -42,5 +42,8 @@ public static partial class Commands
     public const string ConfigProvidersReload = "config/providers/reload";
     public const string ConfigProvidersRemove = "config/providers/remove";
     public const string ConfigProvidersSave = "config/providers/save";
+    public const string ConfigProvidersSetAccess = "config/providers/set_access";
     public const string ConfigProvidersSetup = "config/providers/setup";
+    public const string ConfigProvidersShareCandidates = "config/providers/share_candidates";
+    public const string ConfigTroubleshoot = "config/troubleshoot";
 }

@@ -2,6 +2,9 @@
 
 namespace SillyMIDI.MusicAssistant.Models;
 
+/// <summary>
+/// Search results returned by <c>music/search</c>.
+/// </summary>
 public class Search
 {
     [JsonPropertyName("albums")]
@@ -11,19 +14,22 @@ public class Search
     public List<Artist>? Artists { get; set; }
 
     [JsonPropertyName("audiobooks")]
-    public List<object>? Audiobooks { get; set; }
+    public List<Audiobook>? Audiobooks { get; set; }
 
     [JsonPropertyName("genres")]
-    public List<object>? Genres { get; set; }
+    public List<Genre>? Genres { get; set; }
 
     [JsonPropertyName("playlists")]
     public List<Playlist>? Playlists { get; set; }
 
     [JsonPropertyName("podcasts")]
-    public List<object>? Podcasts { get; set; }
+    public List<Podcast>? Podcasts { get; set; }
 
-    [JsonPropertyName("shows")]
-    public List<object>? Radio { get; set; }
+    [JsonPropertyName("radio")]
+    public List<Radio>? Radio { get; set; }
+
+    [JsonPropertyName("sound_effects")]
+    public List<SoundEffect>? SoundEffects { get; set; }
 
     [JsonPropertyName("tracks")]
     public List<Item>? Tracks { get; set; }

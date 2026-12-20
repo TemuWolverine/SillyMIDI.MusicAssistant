@@ -9,26 +9,28 @@ using System.Text;
 
 namespace SillyMIDI.MusicAssistant.Generators;
 
+/// <summary>
+/// Generates matching <see cref="SillyMIDI.MusicAssistant.MusicAssistantClientRpc"/> extension methods
+/// for every <c>[ToRpc]</c>-annotated WebSocket extension method.
+/// Supports both typed <c>SendAsync&lt;TResponse&gt;(c, m, ...)</c> and void <c>SendCommandAsync(c, m, ...)</c>.
+/// </summary>
 [Generator]
 public class WsToRpcSourceGenerator : IIncrementalGenerator
 {
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        // Find method declarations that have attributes (we'll filter for [ToRpc] at semantic level)
         var methods = context.SyntaxProvider.CreateSyntaxProvider(
-            predicate: (node, _) => node is MethodDeclarationSyntax mds && mds.AttributeLists.Count > 0 && mds.ParameterList.Parameters.Count > 0,
-            transform: (ctx, _) => (MethodDeclarationSyntax)ctx.Node)
-            .Where(m => m != null)
+            predicate: static (node, _) => node is MethodDeclarationSyntax mds && mds.AttributeLists.Count > 0 && mds.ParameterList.Parameters.Count > 0,
+            transform: static (ctx, _) => (MethodDeclarationSyntax)ctx.Node)
+            .Where(static m => m is not null)
             .Collect();
 
         var compilationAndMethods = context.CompilationProvider.Combine(methods);
 
-        context.RegisterSourceOutput(compilationAndMethods, (spc, source) =>
+        context.RegisterSourceOutput(compilationAndMethods, static (spc, source) =>
         {
             var (compilation, methodDecls) = source;
-            var toRpcAttrFqn = "SillyMIDI.MusicAssistant.Generators.Attributes.ToRpcAttribute";
-
-            // Group generated methods by target rpc class so we can emit 'using' and namespace only once.
+            const string toRpcAttrFqn = "SillyMIDI.MusicAssistant.Generators.Attributes.ToRpcAttribute";
             var methodsByClass = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 
             foreach (var methodDecl in methodDecls)
@@ -37,45 +39,34 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
                 if (model.GetDeclaredSymbol(methodDecl) is not IMethodSymbol methodSymbol)
                     continue;
 
-                // Only process methods explicitly marked with [ToRpc]
                 if (!methodSymbol.GetAttributes().Any(ad => ad.AttributeClass?.ToDisplayString() == toRpcAttrFqn))
-                {
                     continue;
-                }
 
-                // must be an extension method (first parameter has 'this') and receiver is MusicAssistantClientWs
                 if (methodSymbol.Parameters.Length == 0)
-                {
                     continue;
-                }
 
                 var firstParam = methodSymbol.Parameters[0];
-
-                // Check both semantic and syntax forms of the 'this' modifier.
                 bool hasThisSyntax = methodDecl.ParameterList.Parameters.Count > 0 &&
                                      methodDecl.ParameterList.Parameters[0].Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword));
 
                 if (!methodSymbol.IsExtensionMethod && !hasThisSyntax)
-                {
                     continue;
-                }
 
-                var receiverType = firstParam.Type.ToDisplayString(); // e.g. "MusicAssistantClientWs" or fully qualified
-                if (!receiverType.EndsWith("MusicAssistantClientWs"))
-                {
+                var receiverType = firstParam.Type.ToDisplayString();
+                if (!receiverType.EndsWith("MusicAssistantClientWs", StringComparison.Ordinal))
                     continue;
-                }
 
-                // find an invocation of SendAsync<TResponse>(c, messageExpr) inside the method
                 var invocations = methodDecl.DescendantNodes().OfType<InvocationExpressionSyntax>();
-                InvocationExpressionSyntax sendAsyncInvocation = null;
-                TypeSyntax sendAsyncTypeArgSyntax = null;
-                ExpressionSyntax messageExpr = null;
+                InvocationExpressionSyntax? matchedInvocation = null;
+                TypeSyntax? sendAsyncTypeArgSyntax = null;
+                string? matchedInvokedName = null;
+                ExpressionSyntax? messageExpr = null;
+                ExpressionSyntax? cancellationTokenExpr = null;
 
                 foreach (var inv in invocations)
                 {
-                    // get the invoked name (handle IdentifierName, GenericName, MemberAccess)
-                    string invokedName = null;
+                    string? invokedName = null;
+                    TypeSyntax? typeArg = null;
                     var expr = inv.Expression;
 
                     if (expr is IdentifierNameSyntax idn)
@@ -86,7 +77,7 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
                     {
                         invokedName = gns.Identifier.Text;
                         if (gns.TypeArgumentList.Arguments.Count == 1)
-                            sendAsyncTypeArgSyntax = gns.TypeArgumentList.Arguments[0];
+                            typeArg = gns.TypeArgumentList.Arguments[0];
                     }
                     else if (expr is MemberAccessExpressionSyntax maes)
                     {
@@ -94,7 +85,7 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
                         {
                             invokedName = gns2.Identifier.Text;
                             if (gns2.TypeArgumentList.Arguments.Count == 1)
-                                sendAsyncTypeArgSyntax = gns2.TypeArgumentList.Arguments[0];
+                                typeArg = gns2.TypeArgumentList.Arguments[0];
                         }
                         else
                         {
@@ -102,51 +93,40 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
                         }
                     }
 
-                    if (invokedName != "SendAsync")
+                    if (invokedName != "SendAsync" && invokedName != "SendCommandAsync")
                         continue;
 
-                    if (sendAsyncTypeArgSyntax == null && expr is GenericNameSyntax fallbackGns && fallbackGns.TypeArgumentList.Arguments.Count == 1)
-                        sendAsyncTypeArgSyntax = fallbackGns.TypeArgumentList.Arguments[0];
-
-                    // check arguments: first should be 'c' or name of first param, second is message
                     var args = inv.ArgumentList.Arguments;
                     if (args.Count >= 2)
                     {
                         var firstArg = args[0].Expression.ToString();
-                        if (firstArg == methodSymbol.Parameters[0].Name || firstArg == "c")
+                        if (firstArg == firstParam.Name || firstArg == "c")
                         {
+                            matchedInvocation = inv;
+                            matchedInvokedName = invokedName;
+                            sendAsyncTypeArgSyntax = typeArg;
                             messageExpr = args[1].Expression;
-                            sendAsyncInvocation = inv;
+                            if (args.Count >= 3)
+                            {
+                                cancellationTokenExpr = args[2].Expression;
+                            }
                             break;
                         }
                     }
                 }
 
-                if (sendAsyncInvocation == null)
-                {
-                    continue; // nothing to rewrite
-                }
+                if (matchedInvocation is null || messageExpr is null)
+                    continue;
 
-                // determine response type symbol TResponse
-                ITypeSymbol responseTypeSymbol = null;
-                try
-                {
-                    if (sendAsyncTypeArgSyntax != null)
-                    {
-                        var tSym = model.GetTypeInfo(sendAsyncTypeArgSyntax).Type;
-                        responseTypeSymbol = tSym;
-                    }
-                }
-                catch
-                {
-                }
+                bool isVoidCommand = matchedInvokedName == "SendCommandAsync";
+                ITypeSymbol? innerTypeSymbol = null;
+                ITypeSymbol? responseTypeSymbol = null;
 
-                // Determine inner type to use for RPC Send:
-                ITypeSymbol innerTypeSymbol = null;
-                if (responseTypeSymbol != null)
+                if (!isVoidCommand && sendAsyncTypeArgSyntax is not null)
                 {
+                    responseTypeSymbol = model.GetTypeInfo(sendAsyncTypeArgSyntax).Type;
                     var baseType = responseTypeSymbol;
-                    while (baseType != null)
+                    while (baseType is not null)
                     {
                         if (baseType is INamedTypeSymbol nts && nts.IsGenericType && nts.Name == "ResponseBase")
                         {
@@ -157,93 +137,80 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
                     }
                 }
 
-                // Build target rpc class name
-                var className = methodSymbol.ContainingType.Name; // e.g. MusicAssistantClientWsExtensions
+                var className = methodSymbol.ContainingType.Name;
                 var rpcClassName = className.Replace("WsExtensions", "RpcExtensions");
                 if (rpcClassName == className)
                     rpcClassName = "MusicAssistantClientRpcExtensions";
 
-                // Build the single method text (signature + body), we will group by rpcClassName
-                // compose parameters string but replace first parameter type to MusicAssistantClientRpc
                 var paramListText = new StringBuilder();
-                paramListText.Append("(");
+                paramListText.Append('(');
                 for (int i = 0; i < methodDecl.ParameterList.Parameters.Count; i++)
                 {
                     var p = methodDecl.ParameterList.Parameters[i];
-                    var pText = p.ToFullString();
+                    string pText;
                     if (i == 0)
                     {
                         var nameOnly = p.Identifier.Text;
                         var hasThis = p.Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword));
-                        var prefix = hasThis ? "this " : "";
+                        var prefix = hasThis ? "this " : string.Empty;
                         pText = prefix + "MusicAssistantClientRpc " + nameOnly;
                     }
-                    if (i > 0) paramListText.Append(", ");
-                    paramListText.Append(pText.Trim());
-                }
-                paramListText.Append(")");
+                    else
+                    {
+                        pText = p.ToFullString().Trim();
+                    }
 
-                // return type conversion
-                var originalReturn = methodDecl.ReturnType.ToFullString().Trim(); // e.g. Task<TempResponse>
+                    if (i > 0)
+                        paramListText.Append(", ");
+                    paramListText.Append(pText);
+                }
+                paramListText.Append(')');
+
                 string generatedReturn;
-                if (innerTypeSymbol != null)
-                {
-                    var innerName = innerTypeSymbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
-                    generatedReturn = $"System.Threading.Tasks.Task<{innerName}?>";
-                }
-                else
-                {
-                    generatedReturn = originalReturn;
-                }
-
-                // rewrite body by replacing the SendAsync invocation with a Send invocation
-                var originalMethodText = methodDecl.Body?.ToFullString() ?? methodDecl.ExpressionBody?.ToFullString() ?? methodDecl.ToFullString();
-                var messageExprText = messageExpr?.ToFullString() ?? "null";
                 string replacementInvoke;
-                if (innerTypeSymbol != null)
+                var ctArg = cancellationTokenExpr is not null ? $", {cancellationTokenExpr.ToFullString().Trim()}" : string.Empty;
+                var msgText = messageExpr.ToFullString().Trim();
+
+                if (isVoidCommand)
                 {
-                    replacementInvoke = $"{methodSymbol.Parameters[0].Name}.Send<{innerTypeSymbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}>({messageExprText})";
+                    generatedReturn = "System.Threading.Tasks.Task";
+                    replacementInvoke = $"{firstParam.Name}.SendAsync({msgText}{ctArg})";
+                }
+                else if (innerTypeSymbol is not null)
+                {
+                    var innerName = innerTypeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                    generatedReturn = $"System.Threading.Tasks.Task<{innerName}?>";
+                    replacementInvoke = $"{firstParam.Name}.SendAsync<{innerName}>({msgText}{ctArg})";
                 }
                 else
                 {
-                    var respDisplay = responseTypeSymbol?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) ?? "object";
-                    replacementInvoke = $"{methodSymbol.Parameters[0].Name}.Send<{respDisplay}>({messageExprText})";
+                    var respDisplay = responseTypeSymbol?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? "System.Text.Json.JsonElement";
+                    generatedReturn = $"System.Threading.Tasks.Task<{respDisplay}?>";
+                    replacementInvoke = $"{firstParam.Name}.SendAsync<{respDisplay}>({msgText}{ctArg})";
                 }
 
-                var rewrittenBody = originalMethodText.Replace(sendAsyncInvocation.ToFullString(), replacementInvoke);
+                var originalBody = methodDecl.Body?.ToFullString() ?? methodDecl.ExpressionBody?.ToFullString() ?? string.Empty;
+                var rewrittenBody = originalBody.Replace(matchedInvocation.ToFullString(), replacementInvoke);
 
-                // ensure async keyword present
                 var modifiers = methodDecl.Modifiers.ToFullString().Trim();
                 if (!modifiers.Contains("async"))
-                    modifiers += (modifiers.Length > 0 ? " async" : "async");
+                    modifiers += modifiers.Length > 0 ? " async" : "async";
 
                 var methodName = methodDecl.Identifier.Text;
-                var typeParams = methodDecl.TypeParameterList?.ToFullString() ?? "";
+                var typeParams = methodDecl.TypeParameterList?.ToFullString() ?? string.Empty;
 
                 var firstBrace = rewrittenBody.IndexOf('{');
                 var lastBrace = rewrittenBody.LastIndexOf('}');
-                string newBodyText;
-                if (firstBrace >= 0 && lastBrace > firstBrace)
-                    newBodyText = rewrittenBody.Substring(firstBrace + 1, lastBrace - firstBrace - 1);
-                else
-                    newBodyText = rewrittenBody;
+                string newBodyText = firstBrace >= 0 && lastBrace > firstBrace
+                    ? rewrittenBody.Substring(firstBrace + 1, lastBrace - firstBrace - 1)
+                    : rewrittenBody;
 
-                // Extract XML documentation comments from the original method
                 var xmlDocText = ExtractXmlDocumentationFromSyntax(methodDecl);
-
-                // build single method block
                 var methodSb = new StringBuilder();
 
-                // Detect if the generated return is nullable and wrap method with #nullable directives if so.
-                bool isReturnNullable = generatedReturn.Contains("?");
-
-                if (isReturnNullable)
-                    methodSb.AppendLine("#nullable enable");
-
-                // Add XML documentation if present
                 if (!string.IsNullOrWhiteSpace(xmlDocText))
                 {
-                    foreach (var line in xmlDocText.Split([ '\r', '\n' ], StringSplitOptions.RemoveEmptyEntries))
+                    foreach (var line in xmlDocText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
                     {
                         if (!string.IsNullOrWhiteSpace(line))
                             methodSb.AppendLine("        " + line.TrimEnd());
@@ -258,30 +225,29 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
                 }
                 methodSb.AppendLine("        }");
 
-                if (isReturnNullable)
-                    methodSb.AppendLine("#nullable disable");
-
-                var methodBlock = methodSb.ToString();
-
-                // store method text under rpcClassName
                 if (!methodsByClass.TryGetValue(rpcClassName, out var list))
                 {
                     list = [];
                     methodsByClass[rpcClassName] = list;
                 }
-                list.Add(methodBlock);
+                list.Add(methodSb.ToString());
             }
 
-            // emit single generated file containing usings, namespace and grouped classes
             if (methodsByClass.Count > 0)
             {
                 var outSb = new StringBuilder();
                 outSb.AppendLine("// <auto-generated/>");
-                outSb.AppendLine("using System.Threading.Tasks;");
+                outSb.AppendLine("#nullable enable");
+                outSb.AppendLine("using System;");
+                outSb.AppendLine("using System.Collections.Generic;");
+                outSb.AppendLine("using System.Linq;");
                 outSb.AppendLine("using System.Text.Json;");
+                outSb.AppendLine("using System.Threading;");
+                outSb.AppendLine("using System.Threading.Tasks;");
                 outSb.AppendLine("using SillyMIDI.MusicAssistant.Generators.Attributes;");
                 outSb.AppendLine("using SillyMIDI.MusicAssistant.Messages;");
                 outSb.AppendLine("using SillyMIDI.MusicAssistant.Models;");
+                outSb.AppendLine("using SillyMIDI.MusicAssistant.Models.Auth;");
                 outSb.AppendLine("using SillyMIDI.MusicAssistant.Models.Enums;");
                 outSb.AppendLine("using SillyMIDI.MusicAssistant.Responses;");
                 outSb.AppendLine();
@@ -290,8 +256,7 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
 
                 foreach (var kv in methodsByClass)
                 {
-                    var rpcClassName = kv.Key;
-                    outSb.AppendLine($"    public static partial class {rpcClassName}");
+                    outSb.AppendLine($"    public static partial class {kv.Key}");
                     outSb.AppendLine("    {");
                     foreach (var methodText in kv.Value)
                     {
@@ -313,7 +278,6 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
     {
         var sb = new StringBuilder();
 
-        // First try: get trivia from the first attribute (captures docs before [ToRpc])
         if (methodDecl.AttributeLists.Count > 0)
         {
             var firstAttrList = methodDecl.AttributeLists[0];
@@ -327,7 +291,6 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
             }
         }
 
-        // Fallback: check method's own leading trivia (captures docs after attributes)
         if (sb.Length == 0)
         {
             foreach (var trivia in methodDecl.GetLeadingTrivia())

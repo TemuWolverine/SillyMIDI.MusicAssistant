@@ -400,3 +400,4 @@ FodyWeavers.xsd
 /api
 /src/ClassLibrary1
 src/.cr/
+*.g.cs

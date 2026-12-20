@@ -5,16 +5,16 @@ namespace SillyMIDI.MusicAssistant.Models.Auth;
 public class AuthToken
 {
     [JsonPropertyName("token_id")]
-    public string TokenId { get; set; }
+    public string? TokenId { get; set; }
 
     [JsonPropertyName("user_id")]
-    public string UserId { get; set; }
+    public string? UserId { get; set; }
 
     [JsonPropertyName("token_hash")]
-    public string TokenHash { get; set; }
+    public string? TokenHash { get; set; }
 
     [JsonPropertyName("name")]
-    public string Name { get; set; }
+    public string? Name { get; set; }
 
     [JsonPropertyName("created_at")]
     public DateTime CreatedAt { get; set; }

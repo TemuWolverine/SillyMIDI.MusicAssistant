@@ -1,5 +1,8 @@
 ﻿namespace SillyMIDI.MusicAssistant.Messages;
 
-public class Message(string _command) : MessageBase(_command)
+/// <summary>
+/// Standard Music Assistant command message.
+/// </summary>
+public class Message(string command) : MessageBase(command)
 {
 }

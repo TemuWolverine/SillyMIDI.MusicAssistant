@@ -1,4 +1,5 @@
-﻿using System.Text.Json.Serialization;
+﻿using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SillyMIDI.MusicAssistant.Models;
 
@@ -13,6 +14,6 @@ public class Item : MediaItemBase
     [JsonPropertyName("is_editable")] public bool? IsEditable { get; set; }
     [JsonPropertyName("last_played")] public double? LastPlayed { get; set; }
     [JsonPropertyName("owner")] public string? Owner { get; set; }
-    [JsonPropertyName("position")] public object? Position { get; set; }
+    [JsonPropertyName("position")] public JsonElement? Position { get; set; }
     [JsonPropertyName("track_number")] public int? TrackNumber { get; set; }
 }

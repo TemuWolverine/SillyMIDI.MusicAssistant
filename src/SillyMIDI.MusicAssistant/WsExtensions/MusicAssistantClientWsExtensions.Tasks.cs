@@ -1,150 +1,104 @@
+#nullable enable
+using System.Text.Json;
 using SillyMIDI.MusicAssistant.Generators.Attributes;
 using SillyMIDI.MusicAssistant.Messages;
 using SillyMIDI.MusicAssistant.Models;
+using SillyMIDI.MusicAssistant.Models.Auth;
+using SillyMIDI.MusicAssistant.Models.Enums;
 using SillyMIDI.MusicAssistant.Responses;
 
 namespace SillyMIDI.MusicAssistant.WsExtensions;
 
 public static partial class MusicAssistantClientWsExtensions
 {
-    /// <summary>
-    /// Cancels a pending or running background task.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="taskId">The ID of the task to cancel.</param>
-    /// <returns>A task returning the updated <see cref="BackgroundTaskResponse"/>.</returns>
+    /// <summary>Cancel a pending or running task.</summary>
     [ToRpc]
-    public static async Task<BackgroundTaskResponse> CancelTaskAsync(this MusicAssistantClientWs c, string taskId)
+    public static async Task<BackgroundTaskResponse> TasksCancelAsync(this MusicAssistantClientWs c, string taskId, CancellationToken cancellationToken = default)
     {
-        return await SendAsync<BackgroundTaskResponse>(c, ClientHelpers.JustId(Commands.TasksCancel, taskId, "task_id"));
+        var m = new Message(Commands.TasksCancel);
+        m.AddRequired("task_id", taskId);
+        return await SendAsync<BackgroundTaskResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Removes finished non-scheduled tasks from history.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <returns>A task representing the operation outcome.</returns>
+    /// <summary>Remove finished non-scheduled tasks from history.</summary>
     [ToRpc]
-    public static async Task<TempResponse> ClearFinishedTasksAsync(this MusicAssistantClientWs c)
+    public static async Task TasksClearFinishedAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.TasksClearFinished);
-        return await SendAsync<TempResponse>(c, m);
+        await SendCommandAsync(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Returns a single task by ID.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="taskId">The ID of the task to retrieve.</param>
-    /// <returns>A task returning the <see cref="BackgroundTaskResponse"/>.</returns>
+    /// <summary>Return a single task by id.</summary>
     [ToRpc]
-    public static async Task<BackgroundTaskResponse> GetTaskAsync(this MusicAssistantClientWs c, string taskId)
+    public static async Task<BackgroundTaskResponse> TasksGetAsync(this MusicAssistantClientWs c, string taskId, CancellationToken cancellationToken = default)
     {
-        return await SendAsync<BackgroundTaskResponse>(c, ClientHelpers.JustId(Commands.TasksGet, taskId, "task_id"));
+        var m = new Message(Commands.TasksGet);
+        m.AddRequired("task_id", taskId);
+        return await SendAsync<BackgroundTaskResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Returns all visible managed background tasks.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <returns>A task returning the list of <see cref="BackgroundTasksResponse"/>.</returns>
+    /// <summary>Return all visible managed tasks.</summary>
     [ToRpc]
-    public static async Task<BackgroundTasksResponse> GetTasksAsync(this MusicAssistantClientWs c)
+    public static async Task<BackgroundTasksResponse> TasksListAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.TasksList);
-        return await SendAsync<BackgroundTasksResponse>(c, m);
+        return await SendAsync<BackgroundTasksResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Returns the log buffer for a single task.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="taskId">The ID of the task.</param>
-    /// <returns>A task returning the log string.</returns>
+    /// <summary>Return the log buffer for a single task.</summary>
     [ToRpc]
-    public static async Task<StringResponse> GetTaskLogAsync(this MusicAssistantClientWs c, string taskId)
+    public static async Task<StringResponse> TasksLogAsync(this MusicAssistantClientWs c, string taskId, CancellationToken cancellationToken = default)
     {
-        return await SendAsync<StringResponse>(c, ClientHelpers.JustId(Commands.TasksLog, taskId, "task_id"));
+        var m = new Message(Commands.TasksLog);
+        m.AddRequired("task_id", taskId);
+        return await SendAsync<StringResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Removes a finished task from history.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="taskId">The ID of the task to remove.</param>
-    /// <returns>A task representing the operation outcome.</returns>
+    /// <summary>Remove a finished task from history.</summary>
     [ToRpc]
-    public static async Task<TempResponse> RemoveTaskAsync(this MusicAssistantClientWs c, string taskId)
+    public static async Task TasksRemoveAsync(this MusicAssistantClientWs c, string taskId, CancellationToken cancellationToken = default)
     {
-        return await SendAsync<TempResponse>(c, ClientHelpers.JustId(Commands.TasksRemove, taskId, "task_id"));
+        var m = new Message(Commands.TasksRemove);
+        m.AddRequired("task_id", taskId);
+        await SendCommandAsync(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Retries a failed or cancelled task.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="taskId">The ID of the task to retry.</param>
-    /// <returns>A task returning the updated <see cref="BackgroundTaskResponse"/>.</returns>
+    /// <summary>Retry a failed or cancelled task, ahead of other pending tasks.</summary>
     [ToRpc]
-    public static async Task<BackgroundTaskResponse> RetryTaskAsync(this MusicAssistantClientWs c, string taskId)
+    public static async Task<BackgroundTaskResponse> TasksRetryAsync(this MusicAssistantClientWs c, string taskId, CancellationToken cancellationToken = default)
     {
-        return await SendAsync<BackgroundTaskResponse>(c, ClientHelpers.JustId(Commands.TasksRetry, taskId, "task_id"));
+        var m = new Message(Commands.TasksRetry);
+        m.AddRequired("task_id", taskId);
+        return await SendAsync<BackgroundTaskResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Queues a task for immediate execution.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="taskId">The ID of the task to run.</param>
-    /// <returns>A task returning the updated <see cref="BackgroundTaskResponse"/>.</returns>
+    /// <summary>Queue a task to run next, ahead of other pending tasks.</summary>
     [ToRpc]
-    public static async Task<BackgroundTaskResponse> RunTaskAsync(this MusicAssistantClientWs c, string taskId)
+    public static async Task<BackgroundTaskResponse> TasksRunAsync(this MusicAssistantClientWs c, string taskId, CancellationToken cancellationToken = default)
     {
-        return await SendAsync<BackgroundTaskResponse>(c, ClientHelpers.JustId(Commands.TasksRun, taskId, "task_id"));
+        var m = new Message(Commands.TasksRun);
+        m.AddRequired("task_id", taskId);
+        return await SendAsync<BackgroundTaskResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Enables or disables automatic scheduling for a recurring task.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="taskId">The ID of the task.</param>
-    /// <param name="enabled">Whether scheduling is enabled.</param>
-    /// <returns>A task returning the updated <see cref="BackgroundTaskResponse"/>.</returns>
+    /// <summary>Enable or disable automatic scheduling for a recurring task.</summary>
     [ToRpc]
-    public static async Task<BackgroundTaskResponse> SetTaskEnabledAsync(this MusicAssistantClientWs c, string taskId, bool enabled)
+    public static async Task<BackgroundTaskResponse> TasksSetEnabledAsync(this MusicAssistantClientWs c, string taskId, bool enabled, CancellationToken cancellationToken = default)
     {
-        var m = new Message(Commands.TasksSetEnabled)
-        {
-            Args = new Dictionary<string, object>
-            {
-                { "task_id", taskId },
-                { "enabled", enabled }
-            }
-        };
-
-        return await SendAsync<BackgroundTaskResponse>(c, m);
+        var m = new Message(Commands.TasksSetEnabled);
+        m.AddRequired("task_id", taskId);
+        m.Add("enabled", enabled);
+        return await SendAsync<BackgroundTaskResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Updates the schedule definition for a recurring task.
-    /// </summary>
-    /// <param name="c">The Music Assistant WebSocket client.</param>
-    /// <param name="taskId">The ID of the task.</param>
-    /// <param name="schedule">The updated schedule definition.</param>
-    /// <returns>A task returning the updated <see cref="BackgroundTaskResponse"/>.</returns>
+    /// <summary>Update the schedule definition for a recurring task.</summary>
     [ToRpc]
-    public static async Task<BackgroundTaskResponse> UpdateTaskScheduleAsync(this MusicAssistantClientWs c, string taskId, TaskSchedule schedule)
+    public static async Task<BackgroundTaskResponse> TasksUpdateScheduleAsync(this MusicAssistantClientWs c, string taskId, TaskSchedule schedule, CancellationToken cancellationToken = default)
     {
-        var m = new Message(Commands.TasksUpdateSchedule)
-        {
-            Args = new Dictionary<string, object>
-            {
-                { "task_id", taskId },
-                { "schedule", schedule }
-            }
-        };
-
-        return await SendAsync<BackgroundTaskResponse>(c, m);
+        var m = new Message(Commands.TasksUpdateSchedule);
+        m.AddRequired("task_id", taskId);
+        m.Add("schedule", schedule, MusicAssistantJsonContext.Default.TaskSchedule);
+        return await SendAsync<BackgroundTaskResponse>(c, m, cancellationToken).ConfigureAwait(false);
     }
+
 }
-
