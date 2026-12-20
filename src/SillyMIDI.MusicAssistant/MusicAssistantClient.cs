@@ -29,6 +29,8 @@ public class MusicAssistantClient : IMusicAssistantClient
     private readonly MusicAssistantClientOptions _options;
     private readonly ILoggerFactory _loggerFactory;
     private Uri? _baseUri;
+    private string? _cachedRestBase;
+    private string? _cachedWsUrl;
     private string? _token;
     private MusicAssistantClientRpc? _rpcConnection;
     private MusicAssistantClientWs? _wsConnection;
@@ -109,6 +111,12 @@ public class MusicAssistantClient : IMusicAssistantClient
     {
         _baseUri = normalized;
         _options.BaseUri = normalized;
+
+        var basePath = normalized.AbsolutePath.TrimEnd('/');
+        _cachedRestBase = $"{normalized.Scheme}://{normalized.Authority}{basePath}";
+        var wsScheme = normalized.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
+        _cachedWsUrl = $"{wsScheme}://{normalized.Authority}{basePath}/ws";
+
         _rpcConnection?.SetUrl(GetRpcUrl());
         _wsConnection?.SetUrl(GetWebSocketUrl());
     }
@@ -148,20 +156,14 @@ public class MusicAssistantClient : IMusicAssistantClient
 
     /// <summary>Gets the normalized WS(S) endpoint URL (<c>{base}/ws</c>).</summary>
     internal string GetWebSocketUrl()
-    {
-        var baseUri = _baseUri ?? throw new InvalidOperationException("Base URL has not been configured.");
-        var wsScheme = baseUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
-        var path = baseUri.AbsolutePath.TrimEnd('/');
-        return $"{wsScheme}://{baseUri.Authority}{path}/ws";
-    }
+        => _cachedWsUrl ?? throw new InvalidOperationException("Base URL has not been configured.");
 
     /// <summary>Builds an HTTP(S) REST URL relative to the configured base URI (preserving reverse-proxy path prefixes).</summary>
     internal string GetRestUrl(string relativePath)
     {
-        var baseUri = _baseUri ?? throw new InvalidOperationException("Base URL has not been configured.");
-        var basePath = baseUri.AbsolutePath.TrimEnd('/');
+        var restBase = _cachedRestBase ?? throw new InvalidOperationException("Base URL has not been configured.");
         var rel = relativePath.TrimStart('/');
-        return $"{baseUri.Scheme}://{baseUri.Authority}{basePath}/{rel}";
+        return $"{restBase}/{rel}";
     }
 
     private string GetRpcUrlOrEmpty() => _baseUri is null ? string.Empty : GetRpcUrl();
@@ -294,32 +296,43 @@ public class MusicAssistantClient : IMusicAssistantClient
 
     private static string NormalizeProxySizeQuery(string url)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            !uri.AbsolutePath.Contains("/imageproxy", StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrEmpty(uri.Query))
+        var queryIdx = url.IndexOf('?');
+        if (queryIdx < 0 || !url.AsSpan(0, queryIdx).Contains("/imageproxy", StringComparison.OrdinalIgnoreCase))
         {
             return url;
         }
 
-        var segments = uri.Query.TrimStart('?').Split('&');
-        var changed = false;
-        for (var i = 0; i < segments.Length; i++)
+        var fragmentIdx = url.IndexOf('#', queryIdx);
+        var queryEnd = fragmentIdx >= 0 ? fragmentIdx : url.Length;
+        var querySpan = url.AsSpan(queryIdx + 1, queryEnd - queryIdx - 1);
+
+        // Scan parameters in-place without allocating unless a size value actually changes.
+        var pos = 0;
+        while (pos < querySpan.Length)
         {
-            if (segments[i].StartsWith("size=", StringComparison.OrdinalIgnoreCase) &&
-                int.TryParse(segments[i].AsSpan(5), out var parsed))
+            var ampIdx = querySpan[pos..].IndexOf('&');
+            var segLen = ampIdx >= 0 ? ampIdx : querySpan.Length - pos;
+            var seg = querySpan.Slice(pos, segLen);
+
+            if (seg.StartsWith("size=", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(seg[5..], out var parsed))
             {
                 var normalized = NormalizeImageSize(parsed);
                 if (normalized != parsed)
                 {
-                    segments[i] = $"size={normalized}";
-                    changed = true;
+                    var absStart = queryIdx + 1 + pos + 5;
+                    var absEnd = queryIdx + 1 + pos + segLen;
+                    return string.Concat(url.AsSpan(0, absStart), normalized.ToString(System.Globalization.CultureInfo.InvariantCulture), url.AsSpan(absEnd));
                 }
             }
+
+            if (ampIdx < 0)
+                break;
+
+            pos += ampIdx + 1;
         }
 
-        return changed
-            ? $"{uri.GetLeftPart(UriPartial.Path)}?{string.Join("&", segments)}{uri.Fragment}"
-            : url;
+        return url;
     }
 
     /// <inheritdoc />

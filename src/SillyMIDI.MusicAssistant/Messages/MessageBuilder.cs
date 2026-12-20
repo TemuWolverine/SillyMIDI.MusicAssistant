@@ -134,10 +134,10 @@ public static class MessageBuilder
                 element = JsonSerializer.SerializeToElement((double)f, MusicAssistantJsonContext.Default.Double);
                 return true;
             case IReadOnlyList<string> sl:
-                element = JsonSerializer.SerializeToElement(sl.ToList(), MusicAssistantJsonContext.Default.ListString);
+                element = JsonSerializer.SerializeToElement(sl is List<string> sList ? sList : sl.ToList(), MusicAssistantJsonContext.Default.ListString);
                 return true;
             case IReadOnlyList<int> il:
-                element = JsonSerializer.SerializeToElement(il.ToList(), MusicAssistantJsonContext.Default.ListInt32);
+                element = JsonSerializer.SerializeToElement(il is List<int> iList ? iList : il.ToList(), MusicAssistantJsonContext.Default.ListInt32);
                 return true;
             case IReadOnlyDictionary<string, string> sd:
                 element = JsonSerializer.SerializeToElement(

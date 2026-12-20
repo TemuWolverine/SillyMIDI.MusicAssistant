@@ -11,7 +11,7 @@ public class Track : MediaItemBase
     public List<Artist>? Artists { get; set; }
 
     [JsonPropertyName("last_played")]
-    public int LastPlayed { get; set; }
+    public double? LastPlayed { get; set; }
 
     [JsonPropertyName("album")]
     public Album? Album { get; set; }

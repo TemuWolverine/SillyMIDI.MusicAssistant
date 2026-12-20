@@ -13,11 +13,11 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Return a full (sanitized) diagnostics report.</summary>
     [ToRpc]
-    public static async Task<JsonElementResponse> DiagnosticsGetAsync(this MusicAssistantClientWs c, bool? includeLogTail = null, CancellationToken cancellationToken = default)
+    public static Task<JsonElementResponse> DiagnosticsGetAsync(this MusicAssistantClientWs c, bool? includeLogTail = null, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.DiagnosticsGet);
         m.Add("include_log_tail", includeLogTail);
-        return await SendAsync<JsonElementResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<JsonElementResponse>(c, m, cancellationToken);
     }
 
 }

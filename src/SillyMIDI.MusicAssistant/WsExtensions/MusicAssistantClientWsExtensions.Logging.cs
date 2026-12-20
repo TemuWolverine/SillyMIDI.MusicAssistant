@@ -13,10 +13,10 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Return the application log from file.</summary>
     [ToRpc]
-    public static async Task<StringResponse> LoggingGetAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
+    public static Task<StringResponse> LoggingGetAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.LoggingGet);
-        return await SendAsync<StringResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<StringResponse>(c, m, cancellationToken);
     }
 
 }

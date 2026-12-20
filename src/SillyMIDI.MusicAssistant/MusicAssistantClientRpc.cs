@@ -1,5 +1,5 @@
-﻿using System.Net.Http.Headers;
-using System.Text;
+﻿using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using SillyMIDI.MusicAssistant.Messages;
@@ -13,12 +13,16 @@ namespace SillyMIDI.MusicAssistant;
 /// </summary>
 public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 {
+    private static readonly MediaTypeHeaderValue JsonMediaType = new("application/json") { CharSet = "utf-8" };
+
     internal readonly MusicAssistantClient Parent;
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
     private readonly MusicAssistantClientOptions _options;
     private string _baseUrl;
     private string? _token;
+    private string? _cachedAuthToken;
+    private AuthenticationHeaderValue? _cachedAuthHeader;
     private bool _disposed;
 
     public MusicAssistantClientRpc(MusicAssistantClient parentClient, string baseUrl, MusicAssistantClientOptions? options = null)
@@ -33,7 +37,12 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         }
         else
         {
-            _httpClient = new HttpClient();
+            var handler = new SocketsHttpHandler
+            {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
+            };
+            _httpClient = new HttpClient(handler, disposeHandler: true);
             _ownsHttpClient = true;
         }
     }
@@ -44,14 +53,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 
     /// <inheritdoc />
     public Task<T?> SendAsync<T>(MessageBase message, CancellationToken cancellationToken = default)
-    {
-        if (MusicAssistantJsonContext.Default.GetTypeInfo(typeof(T)) is not JsonTypeInfo<T> typeInfo)
-        {
-            throw new NotSupportedException($"Type '{typeof(T).FullName}' is not registered in {nameof(MusicAssistantJsonContext)}.");
-        }
-
-        return SendAsync(message, typeInfo, cancellationToken);
-    }
+        => SendAsync(message, JsonTypeInfoCache<T>.TypeInfo, cancellationToken);
 
     /// <inheritdoc />
     public async Task<T?> SendAsync<T>(MessageBase message, JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken = default)
@@ -62,22 +64,20 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 
         using var request = new HttpRequestMessage(HttpMethod.Post, _baseUrl)
         {
-            Content = new StringContent(message.ToJson(), Encoding.UTF8, "application/json")
+            Content = CreateJsonContent(message.ToUtf8Bytes())
         };
         ApplyAuthorizationHeader(request);
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
-        var responseBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
 
-        EnsureSuccess(response, responseBody, message.Command);
-
-        if (string.IsNullOrWhiteSpace(responseBody) || string.Equals(responseBody.Trim(), "null", StringComparison.OrdinalIgnoreCase))
+        if (!response.IsSuccessStatusCode)
         {
-            return default;
+            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            ThrowForErrorResponse(response, errorBody, message.Command);
         }
 
-        return JsonSerializer.Deserialize(responseBody, typeInfo);
+        return await DeserializeResponseAsync(response, typeInfo, timeoutCts.Token).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -89,15 +89,18 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 
         using var request = new HttpRequestMessage(HttpMethod.Post, _baseUrl)
         {
-            Content = new StringContent(message.ToJson(), Encoding.UTF8, "application/json")
+            Content = CreateJsonContent(message.ToUtf8Bytes())
         };
         ApplyAuthorizationHeader(request);
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
-        var responseBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
 
-        EnsureSuccess(response, responseBody, message.Command);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            ThrowForErrorResponse(response, errorBody, message.Command);
+        }
     }
 
     /// <summary>Calls the REST <c>GET /info</c> endpoint.</summary>
@@ -109,11 +112,14 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         ApplyAuthorizationHeader(request);
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-        EnsureSuccess(response, body, "GET /info");
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            ThrowForErrorResponse(response, errorBody, "GET /info");
+        }
 
-        return JsonSerializer.Deserialize(body, MusicAssistantJsonContext.Default.ServerInfo);
+        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.ServerInfo, timeoutCts.Token).ConfigureAwait(false);
     }
 
     /// <summary>Calls the REST <c>GET /auth/providers</c> endpoint.</summary>
@@ -124,11 +130,14 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-        EnsureSuccess(response, body, "GET /auth/providers");
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            ThrowForErrorResponse(response, errorBody, "GET /auth/providers");
+        }
 
-        return JsonSerializer.Deserialize(body, MusicAssistantJsonContext.Default.JsonElement);
+        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.JsonElement, timeoutCts.Token).ConfigureAwait(false);
     }
 
     /// <summary>Calls the REST <c>POST /auth/login</c> endpoint to authenticate with username and password.</summary>
@@ -146,7 +155,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         var payload = new RestLoginRequest
         {
             ProviderId = providerId,
-            Credentials = new Dictionary<string, string>
+            Credentials = new Dictionary<string, string>(2, StringComparer.Ordinal)
             {
                 ["username"] = username,
                 ["password"] = password
@@ -155,18 +164,18 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
-            Content = new StringContent(
-                JsonSerializer.Serialize(payload, MusicAssistantJsonContext.Default.RestLoginRequest),
-                Encoding.UTF8,
-                "application/json")
+            Content = CreateJsonContent(JsonSerializer.SerializeToUtf8Bytes(payload, MusicAssistantJsonContext.Default.RestLoginRequest))
         };
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-        EnsureSuccess(response, body, "POST /auth/login");
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            ThrowForErrorResponse(response, errorBody, "POST /auth/login");
+        }
 
-        return JsonSerializer.Deserialize(body, MusicAssistantJsonContext.Default.RestAuthResponse);
+        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.RestAuthResponse, timeoutCts.Token).ConfigureAwait(false);
     }
 
     /// <summary>Calls the REST <c>POST /setup</c> endpoint for initial server onboarding (when no users exist).</summary>
@@ -190,27 +199,62 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
-            Content = new StringContent(
-                JsonSerializer.Serialize(payload, MusicAssistantJsonContext.Default.RestSetupRequest),
-                Encoding.UTF8,
-                "application/json")
+            Content = CreateJsonContent(JsonSerializer.SerializeToUtf8Bytes(payload, MusicAssistantJsonContext.Default.RestSetupRequest))
         };
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-        EnsureSuccess(response, body, "POST /setup");
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            ThrowForErrorResponse(response, errorBody, "POST /setup");
+        }
 
-        return JsonSerializer.Deserialize(body, MusicAssistantJsonContext.Default.RestAuthResponse);
+        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.RestAuthResponse, timeoutCts.Token).ConfigureAwait(false);
+    }
+
+    private static ByteArrayContent CreateJsonContent(byte[] utf8Bytes)
+    {
+        var content = new ByteArrayContent(utf8Bytes);
+        content.Headers.ContentType = JsonMediaType;
+        return content;
+    }
+
+    private static async Task<T?> DeserializeResponseAsync<T>(
+        HttpResponseMessage response,
+        JsonTypeInfo<T> typeInfo,
+        CancellationToken cancellationToken)
+    {
+        if (response.StatusCode == HttpStatusCode.NoContent ||
+            response.Content.Headers.ContentLength == 0)
+        {
+            return default;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await JsonSerializer.DeserializeAsync(stream, typeInfo, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException) when (stream.CanSeek && stream.Length == 0)
+        {
+            return default;
+        }
     }
 
     private void ApplyAuthorizationHeader(HttpRequestMessage request)
     {
         var token = _token ?? Parent.GetToken();
-        if (!string.IsNullOrEmpty(token))
+        if (string.IsNullOrEmpty(token))
+            return;
+
+        if (!string.Equals(_cachedAuthToken, token, StringComparison.Ordinal))
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            _cachedAuthHeader = new AuthenticationHeaderValue("Bearer", token);
+            _cachedAuthToken = token;
         }
+
+        request.Headers.Authorization = _cachedAuthHeader;
     }
 
     private void EnsureBaseUrlConfigured()
@@ -223,19 +267,22 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 
     private CancellationTokenSource CreateLinkedTimeoutCts(CancellationToken cancellationToken)
     {
+        var hasTimeout = _options.DefaultRequestTimeout > TimeSpan.Zero && _options.DefaultRequestTimeout != Timeout.InfiniteTimeSpan;
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return hasTimeout ? new CancellationTokenSource(_options.DefaultRequestTimeout) : new CancellationTokenSource();
+        }
+
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (_options.DefaultRequestTimeout > TimeSpan.Zero && _options.DefaultRequestTimeout != Timeout.InfiniteTimeSpan)
+        if (hasTimeout)
         {
             cts.CancelAfter(_options.DefaultRequestTimeout);
         }
         return cts;
     }
 
-    private static void EnsureSuccess(HttpResponseMessage response, string body, string command)
+    private static void ThrowForErrorResponse(HttpResponseMessage response, string body, string command)
     {
-        if (response.IsSuccessStatusCode)
-            return;
-
         string? details = null;
         int? errorCode = null;
         if (!string.IsNullOrWhiteSpace(body))

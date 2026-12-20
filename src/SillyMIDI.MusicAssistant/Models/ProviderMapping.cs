@@ -1,4 +1,5 @@
-﻿using System.Text.Json.Serialization;
+﻿using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SillyMIDI.MusicAssistant.Models;
 public class ProviderMapping
@@ -28,5 +29,5 @@ public class ProviderMapping
     public string? Url { get; set; }
     
     [JsonPropertyName("details")]
-    public object? Details { get; set; }
+    public JsonElement? Details { get; set; }
 }

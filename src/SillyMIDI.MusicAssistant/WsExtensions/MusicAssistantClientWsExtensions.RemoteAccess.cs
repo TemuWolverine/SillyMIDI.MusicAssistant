@@ -13,19 +13,19 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Configure remote access settings.</summary>
     [ToRpc]
-    public static async Task<RemoteAccessInfoResponse> RemoteAccessConfigureAsync(this MusicAssistantClientWs c, bool enabled, CancellationToken cancellationToken = default)
+    public static Task<RemoteAccessInfoResponse> RemoteAccessConfigureAsync(this MusicAssistantClientWs c, bool enabled, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.RemoteAccessConfigure);
         m.Add("enabled", enabled);
-        return await SendAsync<RemoteAccessInfoResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<RemoteAccessInfoResponse>(c, m, cancellationToken);
     }
 
     /// <summary>Get remote access information.</summary>
     [ToRpc]
-    public static async Task<RemoteAccessInfoResponse> RemoteAccessInfoAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
+    public static Task<RemoteAccessInfoResponse> RemoteAccessInfoAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.RemoteAccessInfo);
-        return await SendAsync<RemoteAccessInfoResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<RemoteAccessInfoResponse>(c, m, cancellationToken);
     }
 
 }

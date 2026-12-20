@@ -13,10 +13,10 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Return Info of this server.</summary>
     [ToRpc]
-    public static async Task<ServerInfoResponse> InfoAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
+    public static Task<ServerInfoResponse> InfoAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.Info);
-        return await SendAsync<ServerInfoResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<ServerInfoResponse>(c, m, cancellationToken);
     }
 
 }

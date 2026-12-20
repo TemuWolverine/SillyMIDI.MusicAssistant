@@ -13,24 +13,24 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Add a radio station.</summary>
     [ToRpc]
-    public static async Task<RadioResponse> BuiltinAddRadioAsync(this MusicAssistantClientWs c, string url, string name, string? imageUrl = null, CancellationToken cancellationToken = default)
+    public static Task<RadioResponse> BuiltinAddRadioAsync(this MusicAssistantClientWs c, string url, string name, string? imageUrl = null, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.BuiltinAddRadio);
         m.AddRequired("url", url);
         m.AddRequired("name", name);
         m.Add("image_url", imageUrl);
-        return await SendAsync<RadioResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<RadioResponse>(c, m, cancellationToken);
     }
 
     /// <summary>Add a track.</summary>
     [ToRpc]
-    public static async Task<TrackResponse> BuiltinAddTrackAsync(this MusicAssistantClientWs c, string url, string name, string? imageUrl = null, CancellationToken cancellationToken = default)
+    public static Task<TrackResponse> BuiltinAddTrackAsync(this MusicAssistantClientWs c, string url, string name, string? imageUrl = null, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.BuiltinAddTrack);
         m.AddRequired("url", url);
         m.AddRequired("name", name);
         m.Add("image_url", imageUrl);
-        return await SendAsync<TrackResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<TrackResponse>(c, m, cancellationToken);
     }
 
 }

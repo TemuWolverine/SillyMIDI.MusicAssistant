@@ -34,6 +34,21 @@ public sealed class MusicAssistantClientOptions
     public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// Maximum duration to wait for a graceful WebSocket close handshake before aborting the socket. Defaults to 500 ms.
+    /// </summary>
+    public TimeSpan ShutdownTimeout { get; set; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Whether the WebSocket client automatically reconnects and re-authenticates after unexpected disconnects. Defaults to <c>true</c>.
+    /// </summary>
+    public bool EnableAutoReconnect { get; set; } = true;
+
+    /// <summary>
+    /// Initial delay before attempting WebSocket reconnection after an unexpected disconnect. Defaults to 2 seconds.
+    /// </summary>
+    public TimeSpan ReconnectDelay { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// Optional logger factory. Defaults to <see cref="NullLoggerFactory.Instance"/>.
     /// </summary>
     public ILoggerFactory? LoggerFactory { get; set; }

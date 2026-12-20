@@ -1,43 +1,68 @@
-﻿using System.Text.Json;
+﻿using System.Collections.Frozen;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace SillyMIDI.MusicAssistant.Converters;
 
 /// <summary>
-/// Trim- and AOT-safe generic enum converter that falls back to <c>default(TEnum)</c> (typically <c>Unknown</c>)
-/// when encountering unrecognized strings. Uses <c>snake_case</c> for JSON output.
+/// Trim- and AOT-safe generic enum converter with precomputed lookup tables that falls back to
+/// <c>default(TEnum)</c> (typically <c>Unknown</c>) when encountering unrecognized strings.
+/// Uses <c>snake_case</c> for JSON output.
 /// </summary>
 public partial class FallbackEnumConverter<TEnum> : JsonConverter<TEnum> where TEnum : struct, Enum
 {
     [GeneratedRegex("([a-z0-9])([A-Z])")]
     private static partial Regex PascalCaseToSnakeCaseRegex();
 
+    private static readonly FrozenDictionary<string, TEnum> ReadMap;
+    private static readonly FrozenDictionary<long, TEnum> NumericMap;
+    private static readonly FrozenDictionary<TEnum, JsonEncodedText> WriteMap;
+
+    static FallbackEnumConverter()
+    {
+        var values = Enum.GetValues<TEnum>();
+        var readDict = new Dictionary<string, TEnum>(values.Length * 2, StringComparer.OrdinalIgnoreCase);
+        var numericDict = new Dictionary<long, TEnum>(values.Length);
+        var writeDict = new Dictionary<TEnum, JsonEncodedText>(values.Length);
+
+        foreach (var val in values)
+        {
+            var name = val.ToString();
+            var snakeCase = ConvertPascalCaseToSnakeCase(name);
+
+            readDict.TryAdd(name, val);
+            readDict.TryAdd(snakeCase, val);
+
+            var numericValue = ConvertToInt64(val);
+            numericDict.TryAdd(numericValue, val);
+
+            writeDict.TryAdd(val, JsonEncodedText.Encode(snakeCase));
+        }
+
+        ReadMap = readDict.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        NumericMap = numericDict.ToFrozenDictionary();
+        WriteMap = writeDict.ToFrozenDictionary();
+    }
+
+    internal static TEnum Parse(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return default;
+
+        return ReadMap.TryGetValue(value, out var result) ? result : default;
+    }
+
     public override TEnum Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
         if (reader.TokenType == JsonTokenType.String)
         {
-            var value = reader.GetString();
-            if (string.IsNullOrEmpty(value))
-                return default;
-
-            if (Enum.TryParse<TEnum>(value, ignoreCase: true, out var directResult))
-                return directResult;
-
-            var pascalCase = ConvertSnakeCaseToPascalCase(value);
-            if (Enum.TryParse<TEnum>(pascalCase, ignoreCase: true, out var pascalResult))
-                return pascalResult;
-
-            return default;
+            return Parse(reader.GetString());
         }
 
-        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var intValue))
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var longValue))
         {
-            if (Enum.TryParse<TEnum>(intValue.ToString(System.Globalization.CultureInfo.InvariantCulture), out var numResult) &&
-                Enum.IsDefined(numResult))
-            {
-                return numResult;
-            }
+            return NumericMap.TryGetValue(longValue, out var numResult) ? numResult : default;
         }
 
         return default;
@@ -45,25 +70,29 @@ public partial class FallbackEnumConverter<TEnum> : JsonConverter<TEnum> where T
 
     public override void Write(Utf8JsonWriter writer, TEnum value, JsonSerializerOptions options)
     {
-        var snakeCase = ConvertPascalCaseToSnakeCase(value.ToString());
-        writer.WriteStringValue(snakeCase);
+        if (WriteMap.TryGetValue(value, out var encoded))
+        {
+            writer.WriteStringValue(encoded);
+            return;
+        }
+
+        writer.WriteStringValue(ConvertPascalCaseToSnakeCase(value.ToString()));
     }
 
-    private static string ConvertSnakeCaseToPascalCase(string snakeCase)
+    private static long ConvertToInt64(TEnum value)
     {
-        if (string.IsNullOrEmpty(snakeCase))
-            return snakeCase;
-
-        var parts = snakeCase.Split('_');
-        for (int i = 0; i < parts.Length; i++)
+        return Type.GetTypeCode(typeof(TEnum)) switch
         {
-            if (parts[i].Length > 0)
-            {
-                parts[i] = char.ToUpperInvariant(parts[i][0]) +
-                           (parts[i].Length > 1 ? parts[i][1..].ToLowerInvariant() : string.Empty);
-            }
-        }
-        return string.Concat(parts);
+            TypeCode.SByte => (sbyte)(object)value,
+            TypeCode.Byte => (byte)(object)value,
+            TypeCode.Int16 => (short)(object)value,
+            TypeCode.UInt16 => (ushort)(object)value,
+            TypeCode.Int32 => (int)(object)value,
+            TypeCode.UInt32 => (uint)(object)value,
+            TypeCode.Int64 => (long)(object)value,
+            TypeCode.UInt64 => unchecked((long)(ulong)(object)value),
+            _ => Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture)
+        };
     }
 
     private static string ConvertPascalCaseToSnakeCase(string pascalCase)

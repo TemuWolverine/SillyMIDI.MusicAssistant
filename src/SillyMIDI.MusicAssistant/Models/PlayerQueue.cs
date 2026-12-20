@@ -101,7 +101,7 @@ public partial class PlayerQueue
     public bool FlowMode { get; set; }
 
     [JsonPropertyName("resume_pos")]
-    public int? ResumePos { get; set; }
+    public double? ResumePos { get; set; }
 
     [JsonPropertyName("is_dynamic")]
     public bool IsDynamic { get; set; }

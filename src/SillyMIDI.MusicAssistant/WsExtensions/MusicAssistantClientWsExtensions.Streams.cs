@@ -13,10 +13,10 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Return the address the streamserver is currently reachable on for players.</summary>
     [ToRpc]
-    public static async Task<StreamServerInfoResponse> StreamsInfoAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
+    public static Task<StreamServerInfoResponse> StreamsInfoAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.StreamsInfo);
-        return await SendAsync<StreamServerInfoResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<StreamServerInfoResponse>(c, m, cancellationToken);
     }
 
 }

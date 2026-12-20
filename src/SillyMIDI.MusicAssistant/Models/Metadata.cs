@@ -1,4 +1,5 @@
-﻿using System.Text.Json.Serialization;
+﻿using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SillyMIDI.MusicAssistant.Models;
 
@@ -44,10 +45,10 @@ public class Metadata
     public List<MetadataLink>? Links { get; set; }
     
     [JsonPropertyName("performers")]
-    public object? Performers { get; set; }
+    public JsonElement? Performers { get; set; }
     
     [JsonPropertyName("preview")]
-    public object? Preview { get; set; }
+    public JsonElement? Preview { get; set; }
     
     [JsonPropertyName("popularity")]
     public int? Popularity { get; set; }
@@ -56,10 +57,10 @@ public class Metadata
     public string? ReleaseDate { get; set; }
     
     [JsonPropertyName("languages")]
-    public object? Languages { get; set; }
+    public JsonElement? Languages { get; set; }
     
     [JsonPropertyName("chapters")]
-    public object? Chapters { get; set; }
+    public JsonElement? Chapters { get; set; }
     
     [JsonPropertyName("last_refresh")]
     public long? LastRefresh { get; set; }

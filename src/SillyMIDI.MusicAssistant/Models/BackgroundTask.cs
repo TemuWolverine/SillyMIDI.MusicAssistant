@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace SillyMIDI.MusicAssistant.Models;
@@ -17,7 +18,7 @@ public class BackgroundTask
     public string? TranslationKey { get; set; }
 
     [JsonPropertyName("translation_args")]
-    public List<object>? TranslationArgs { get; set; }
+    public List<JsonElement>? TranslationArgs { get; set; }
 
     [JsonPropertyName("logs")]
     public List<string>? Logs { get; set; }
@@ -59,7 +60,7 @@ public class BackgroundTask
     public List<string>? FailureMessages { get; set; }
 
     [JsonPropertyName("metadata")]
-    public Dictionary<string, object>? Metadata { get; set; }
+    public Dictionary<string, JsonElement>? Metadata { get; set; }
 
     [JsonPropertyName("progress")]
     public int? Progress { get; set; }

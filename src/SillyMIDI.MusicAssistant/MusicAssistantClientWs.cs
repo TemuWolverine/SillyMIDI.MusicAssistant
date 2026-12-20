@@ -1,36 +1,47 @@
-﻿using System.Collections.Concurrent;
+﻿using System.Buffers;
+using System.Collections.Concurrent;
 using System.Net.WebSockets;
-using System.Reactive.Linq;
-using System.Reactive.Subjects;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using SillyMIDI.MusicAssistant.Converters;
 using SillyMIDI.MusicAssistant.Events;
 using SillyMIDI.MusicAssistant.Messages;
 using SillyMIDI.MusicAssistant.Models;
 using SillyMIDI.MusicAssistant.Models.Auth;
 using SillyMIDI.MusicAssistant.Models.Enums;
-using Websocket.Client;
 
 namespace SillyMIDI.MusicAssistant;
 
 /// <summary>
-/// Hardened WebSocket transport client for Music Assistant built on <see cref="WebsocketClient"/>.
-/// Supports chunked (<c>partial: true</c>) responses, structured error frames, timeouts, cancellation,
-/// isolated credential login, reusable reconnect lifecycle, and trim/AOT-safe serialization.
+/// Hardened native <see cref="ClientWebSocket"/> transport client for Music Assistant.
+/// Supports direct UTF-8 single-pass frame routing, chunked (<c>partial: true</c>) responses,
+/// structured error frames, timeouts, cancellation, isolated credential login, automatic
+/// reconnect with re-authentication, bounded shutdown, and trim/AOT-safe serialization.
 /// </summary>
 public class MusicAssistantClientWs : IMusicAssistantClientWs
 {
+    private const int DefaultReceiveBufferSize = 16 * 1024;
+    private const int MaxRetainedBufferCapacity = 256 * 1024;
+    private static readonly TimeSpan MaxReconnectDelay = TimeSpan.FromSeconds(15);
+
+    private static readonly byte[] PartialPrefixStart = "{\"message_id\":"u8.ToArray();
+    private static readonly byte[] PartialPrefixEnd = ",\"partial\":false,\"result\":["u8.ToArray();
+    private static readonly byte[] PartialSuffix = "]}"u8.ToArray();
+
+    private delegate void Utf8Callback(ReadOnlySpan<byte> utf8Json);
+
     private sealed class PendingRequest
     {
         public string Command { get; }
-        public Action<string> OnComplete { get; }
+        public Utf8Callback OnComplete { get; }
         public Action<Exception> OnError { get; }
-        public List<string>? PartialArrayElements { get; set; }
+        public ArrayBufferWriter<byte>? PartialBuffer { get; set; }
+        public bool HasPartialElements { get; set; }
 
-        public PendingRequest(string command, Action<string> onComplete, Action<Exception> onError)
+        public PendingRequest(string command, Utf8Callback onComplete, Action<Exception> onError)
         {
             Command = command;
             OnComplete = onComplete;
@@ -42,28 +53,30 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
     private readonly MusicAssistantClientOptions _options;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _connectSemaphore = new(1, 1);
+    private readonly SemaphoreSlim _sendSemaphore = new(1, 1);
     private readonly ConcurrentDictionary<string, PendingRequest> _pending = new(StringComparer.Ordinal);
-    private readonly Subject<BaseEventResponse> _subject = new();
+    private readonly EventBroadcaster<BaseEventResponse> _events = new();
 
-    private WebsocketClient? _client;
-    private IDisposable? _messageSubscription;
-    private IDisposable? _reconnectionSubscription;
+    private ClientWebSocket? _socket;
+    private CancellationTokenSource? _receiveLoopCts;
+    private Task? _receiveLoopTask;
     private string _baseUrl;
     private string _token = string.Empty;
     private volatile bool _isAuthenticated;
-    private bool _disposed;
+    private volatile bool _userDisconnected;
+    private volatile bool _disposed;
 
     // Test hook allowing deterministic unit testing without a live WebSocket server.
     internal Action<string>? FrameSenderOverride { get; set; }
 
     /// <inheritdoc />
-    public IObservable<BaseEventResponse> Events => _subject.AsObservable();
+    public IObservable<BaseEventResponse> Events => _events;
 
     /// <inheritdoc />
     public ServerInfo? ServerInfo { get; private set; }
 
     /// <inheritdoc />
-    public bool IsConnected => FrameSenderOverride is not null || (_client is not null && _client.IsRunning);
+    public bool IsConnected => FrameSenderOverride is not null || (_socket is { State: WebSocketState.Open });
 
     /// <inheritdoc />
     public bool IsAuthenticated => _isAuthenticated;
@@ -101,40 +114,9 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             }
 
             await TearDownSocketAsync().ConfigureAwait(false);
+            _userDisconnected = false;
             _isAuthenticated = false;
             ServerInfo = null;
-
-            var keepAlive = _options.KeepAliveInterval;
-            ClientWebSocket Factory() => new()
-            {
-                Options = { KeepAliveInterval = keepAlive }
-            };
-
-            _client = new WebsocketClient(new Uri(_baseUrl), Factory);
-
-            _reconnectionSubscription = _client.ReconnectionHappened.Subscribe(info =>
-            {
-                if (info.Type == ReconnectionType.Initial)
-                    return;
-
-                _logger.LogInformation("WebSocket reconnected ({Type}); re-authenticating.", info.Type);
-                _isAuthenticated = false;
-                var currentToken = GetEffectiveToken();
-                if (!string.IsNullOrEmpty(currentToken))
-                {
-                    _ = AuthenticateAsync(currentToken, CancellationToken.None);
-                }
-            });
-
-            _messageSubscription = _client.MessageReceived.Subscribe(msg =>
-            {
-                if (!string.IsNullOrEmpty(msg.Text))
-                {
-                    ProcessIncomingMessage(msg.Text);
-                }
-            });
-
-            await _client.StartOrFail().ConfigureAwait(false);
 
             var token = GetEffectiveToken();
             if (string.IsNullOrEmpty(token))
@@ -143,27 +125,56 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
                 return false;
             }
 
-            using var connectTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            if (_options.ConnectTimeout > TimeSpan.Zero && _options.ConnectTimeout != Timeout.InfiniteTimeSpan)
-            {
-                connectTimeoutCts.CancelAfter(_options.ConnectTimeout);
-            }
+            using var connectTimeoutCts = CreateLinkedTimeoutCts(_options.ConnectTimeout, cancellationToken);
+            var socket = await OpenSocketAsync(connectTimeoutCts.Token).ConfigureAwait(false);
+            _socket = socket;
 
-            return await AuthenticateAsync(token, connectTimeoutCts.Token).ConfigureAwait(false);
+            var loopCts = new CancellationTokenSource();
+            _receiveLoopCts = loopCts;
+            _receiveLoopTask = Task.Run(() => RunReceiveAndReconnectLoopAsync(socket, loopCts.Token));
+
+            var authenticated = await AuthenticateAsync(token, connectTimeoutCts.Token).ConfigureAwait(false);
+            if (!authenticated)
+            {
+                await TearDownSocketAsync().ConfigureAwait(false);
+            }
+            return authenticated;
         }
         catch (OperationCanceledException)
         {
             _logger.LogWarning("WebSocket connection or authentication timed out/cancelled.");
+            await TearDownSocketAsync().ConfigureAwait(false);
             return false;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "WebSocket connection failed.");
+            await TearDownSocketAsync().ConfigureAwait(false);
             return false;
         }
         finally
         {
             _connectSemaphore.Release();
+        }
+    }
+
+    private async Task<ClientWebSocket> OpenSocketAsync(CancellationToken cancellationToken)
+    {
+        var socket = new ClientWebSocket();
+        if (_options.KeepAliveInterval > TimeSpan.Zero)
+        {
+            socket.Options.KeepAliveInterval = _options.KeepAliveInterval;
+        }
+
+        try
+        {
+            await socket.ConnectAsync(new Uri(_baseUrl), cancellationToken).ConfigureAwait(false);
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
         }
     }
 
@@ -173,6 +184,7 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         await _connectSemaphore.WaitAsync().ConfigureAwait(false);
         try
         {
+            _userDisconnected = true;
             _isAuthenticated = false;
             FailAllPending(new OperationCanceledException("WebSocket client disconnected."));
             await TearDownSocketAsync().ConfigureAwait(false);
@@ -185,35 +197,227 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
 
     private async Task TearDownSocketAsync()
     {
-        var client = _client;
-        _client = null;
+        var loopCts = _receiveLoopCts;
+        _receiveLoopCts = null;
+        var loopTask = _receiveLoopTask;
+        _receiveLoopTask = null;
+        var socket = Interlocked.Exchange(ref _socket, null);
 
-        _reconnectionSubscription?.Dispose();
-        _reconnectionSubscription = null;
-        _messageSubscription?.Dispose();
-        _messageSubscription = null;
-
-        if (client is not null)
+        if (loopCts is not null)
         {
             try
             {
-                client.IsReconnectionEnabled = false;
-                if (client.IsRunning)
+                await loopCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort cancellation.
+            }
+        }
+
+        if (socket is not null)
+        {
+            await CloseSocketBoundedAsync(socket, "Shutdown", _options.ShutdownTimeout).ConfigureAwait(false);
+        }
+
+        if (loopTask is not null)
+        {
+            try
+            {
+                var waitTimeout = _options.ShutdownTimeout > TimeSpan.Zero
+                    ? _options.ShutdownTimeout
+                    : TimeSpan.FromMilliseconds(500);
+                await loopTask.WaitAsync(waitTimeout).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort drain of receive loop.
+            }
+        }
+
+        socket?.Dispose();
+        loopCts?.Dispose();
+    }
+
+    private async Task CloseSocketBoundedAsync(ClientWebSocket socket, string description, TimeSpan timeout)
+    {
+        try
+        {
+            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
                 {
-                    await client.Stop(WebSocketCloseStatus.NormalClosure, "Shutdown").ConfigureAwait(false);
-                    if (client.IsRunning)
+                    using var closeCts = new CancellationTokenSource(timeout);
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, description, closeCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, description, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "WebSocket close handshake did not complete cleanly; aborting socket.");
+            try
+            {
+                socket.Abort();
+            }
+            catch
+            {
+                // Ignore abort errors.
+            }
+        }
+    }
+
+    private async Task RunReceiveAndReconnectLoopAsync(ClientWebSocket initialSocket, CancellationToken loopCt)
+    {
+        var currentSocket = initialSocket;
+        var buffer = new ArrayBufferWriter<byte>(DefaultReceiveBufferSize);
+        var reconnectDelay = _options.ReconnectDelay > TimeSpan.Zero
+            ? _options.ReconnectDelay
+            : TimeSpan.FromSeconds(2);
+
+        while (!loopCt.IsCancellationRequested && !_disposed && !_userDisconnected)
+        {
+            try
+            {
+                while (!loopCt.IsCancellationRequested && currentSocket.State == WebSocketState.Open)
+                {
+                    buffer.Clear();
+                    var receivedFullMessage = await ReceiveMessageAsync(currentSocket, buffer, loopCt).ConfigureAwait(false);
+                    if (!receivedFullMessage)
                     {
-                        client.NativeClient?.Abort();
+                        break;
+                    }
+
+                    if (buffer.WrittenCount > 0)
+                    {
+                        ProcessIncomingMessage(buffer.WrittenSpan);
+                    }
+
+                    if (buffer.Capacity > MaxRetainedBufferCapacity)
+                    {
+                        buffer = new ArrayBufferWriter<byte>(DefaultReceiveBufferSize);
                     }
                 }
             }
+            catch (OperationCanceledException) when (loopCt.IsCancellationRequested)
+            {
+                break;
+            }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Error stopping WebSocket client.");
+                _logger.LogDebug(ex, "WebSocket receive loop interrupted.");
             }
-            finally
+
+            if (loopCt.IsCancellationRequested || _disposed || _userDisconnected)
             {
-                client.Dispose();
+                break;
+            }
+
+            _isAuthenticated = false;
+            FailAllPending(new IOException("WebSocket connection lost."));
+
+            var oldSocket = Interlocked.Exchange(ref _socket, null);
+            if (oldSocket is not null && !ReferenceEquals(oldSocket, currentSocket))
+            {
+                oldSocket.Dispose();
+            }
+            currentSocket.Dispose();
+
+            if (!_options.EnableAutoReconnect)
+            {
+                break;
+            }
+
+            var reconnectedSocket = await TryReconnectWithBackoffAsync(reconnectDelay, loopCt).ConfigureAwait(false);
+            if (reconnectedSocket is null)
+            {
+                break;
+            }
+
+            currentSocket = reconnectedSocket;
+            Interlocked.Exchange(ref _socket, currentSocket);
+            _ = ReAuthenticateAfterReconnectAsync(loopCt);
+        }
+    }
+
+    private async Task<ClientWebSocket?> TryReconnectWithBackoffAsync(TimeSpan initialDelay, CancellationToken loopCt)
+    {
+        var delay = initialDelay;
+        while (!loopCt.IsCancellationRequested && !_disposed && !_userDisconnected)
+        {
+            try
+            {
+                await Task.Delay(delay, loopCt).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+
+            try
+            {
+                using var connectTimeoutCts = CreateLinkedTimeoutCts(_options.ConnectTimeout, loopCt);
+                var socket = await OpenSocketAsync(connectTimeoutCts.Token).ConfigureAwait(false);
+                _logger.LogInformation("WebSocket reconnected; re-authenticating.");
+                return socket;
+            }
+            catch (OperationCanceledException) when (loopCt.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "WebSocket reconnect attempt failed; retrying in {Delay}.", delay);
+                var nextMs = Math.Min(delay.TotalMilliseconds * 2, MaxReconnectDelay.TotalMilliseconds);
+                delay = TimeSpan.FromMilliseconds(nextMs);
+            }
+        }
+
+        return null;
+    }
+
+    private async Task ReAuthenticateAfterReconnectAsync(CancellationToken loopCt)
+    {
+        var currentToken = GetEffectiveToken();
+        if (string.IsNullOrEmpty(currentToken))
+            return;
+
+        try
+        {
+            using var authTimeoutCts = CreateLinkedTimeoutCts(_options.ConnectTimeout, loopCt);
+            await AuthenticateAsync(currentToken, authTimeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "WebSocket re-authentication after reconnect failed.");
+        }
+    }
+
+    private static async Task<bool> ReceiveMessageAsync(
+        ClientWebSocket socket,
+        ArrayBufferWriter<byte> buffer,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var memory = buffer.GetMemory(4096);
+            var result = await socket.ReceiveAsync(memory, cancellationToken).ConfigureAwait(false);
+            if (result.MessageType == WebSocketMessageType.Close)
+            {
+                return false;
+            }
+
+            if (result.Count > 0)
+            {
+                buffer.Advance(result.Count);
+            }
+
+            if (result.EndOfMessage)
+            {
+                return result.MessageType == WebSocketMessageType.Text;
             }
         }
     }
@@ -226,92 +430,46 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         ArgumentNullException.ThrowIfNull(password);
 
         var wsUrl = string.IsNullOrWhiteSpace(_baseUrl) ? _parent.GetWebSocketUrl() : _baseUrl;
-        var tcs = new TaskCompletionSource<LoginResults>(TaskCreationOptions.RunContinuationsAsynchronously);
-
         var authMessage = new Message(Commands.AuthLogin)
             .AddRequired("username", username)
             .AddRequired("password", password);
 
-        var keepAlive = _options.KeepAliveInterval;
-        using var tempClient = new WebsocketClient(new Uri(wsUrl), () => new ClientWebSocket
+        using var tempSocket = new ClientWebSocket();
+        if (_options.KeepAliveInterval > TimeSpan.Zero)
         {
-            Options = { KeepAliveInterval = keepAlive }
-        });
-        tempClient.IsReconnectionEnabled = false;
-
-        using var sub = tempClient.MessageReceived.Subscribe(msg =>
-        {
-            if (string.IsNullOrEmpty(msg.Text))
-                return;
-
-            try
-            {
-                using var doc = JsonDocument.Parse(msg.Text);
-                var root = doc.RootElement;
-                if (!root.TryGetProperty("message_id", out var idProp) ||
-                    idProp.GetString() != authMessage.MessageId)
-                {
-                    return;
-                }
-
-                if (TryExtractError(root, authMessage.Command, out var ex))
-                {
-                    tcs.TrySetResult(new LoginResults
-                    {
-                        Success = false,
-                        Error = ex.Details ?? ex.Message
-                    });
-                    return;
-                }
-
-                var authResp = JsonSerializer.Deserialize(msg.Text, MusicAssistantJsonContext.Default.AuthResponse);
-                if (authResp?.Result is null)
-                {
-                    tcs.TrySetResult(new LoginResults { Success = false, Error = "No response from server." });
-                    return;
-                }
-
-                if (!authResp.Result.Success)
-                {
-                    tcs.TrySetResult(new LoginResults
-                    {
-                        Success = false,
-                        Error = authResp.Result.Error ?? "Authentication failed."
-                    });
-                    return;
-                }
-
-                tcs.TrySetResult(new LoginResults
-                {
-                    Success = true,
-                    Credentials = new MusicAssistantCredentials
-                    {
-                        Token = authResp.Result.AccessToken,
-                        BaseUrl = wsUrl
-                    }
-                });
-            }
-            catch (Exception parseEx)
-            {
-                tcs.TrySetResult(new LoginResults { Success = false, Error = parseEx.Message });
-            }
-        });
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (_options.ConnectTimeout > TimeSpan.Zero && _options.ConnectTimeout != Timeout.InfiniteTimeSpan)
-        {
-            timeoutCts.CancelAfter(_options.ConnectTimeout);
+            tempSocket.Options.KeepAliveInterval = _options.KeepAliveInterval;
         }
+
+        using var timeoutCts = CreateLinkedTimeoutCts(_options.ConnectTimeout, cancellationToken);
 
         try
         {
-            await tempClient.StartOrFail().ConfigureAwait(false);
-            tempClient.Send(authMessage.ToJson());
+            await tempSocket.ConnectAsync(new Uri(wsUrl), timeoutCts.Token).ConfigureAwait(false);
+            await tempSocket.SendAsync(authMessage.ToUtf8Bytes(), WebSocketMessageType.Text, endOfMessage: true, timeoutCts.Token).ConfigureAwait(false);
 
-            await using var reg = timeoutCts.Token.Register(() =>
-                tcs.TrySetResult(new LoginResults { Success = false, Error = "Connection timed out." }));
+            var buffer = new ArrayBufferWriter<byte>(4096);
+            while (!timeoutCts.IsCancellationRequested)
+            {
+                buffer.Clear();
+                var receivedText = await ReceiveMessageAsync(tempSocket, buffer, timeoutCts.Token).ConfigureAwait(false);
+                if (!receivedText)
+                {
+                    return new LoginResults { Success = false, Error = "Connection closed before authentication response." };
+                }
 
-            return await tcs.Task.ConfigureAwait(false);
+                if (buffer.WrittenCount == 0)
+                    continue;
+
+                var result = TryParseAuthLoginResponse(buffer.WrittenSpan, authMessage.MessageId, authMessage.Command, wsUrl);
+                if (result is not null)
+                    return result;
+            }
+
+            return new LoginResults { Success = false, Error = "Connection timed out." };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new LoginResults { Success = false, Error = "Connection timed out." };
         }
         catch (Exception ex)
         {
@@ -319,30 +477,56 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         }
         finally
         {
-            try
-            {
-                if (tempClient.IsRunning)
-                {
-                    await tempClient.Stop(WebSocketCloseStatus.NormalClosure, "AuthComplete").ConfigureAwait(false);
-                }
-            }
-            catch
-            {
-                // Best-effort cleanup of temporary auth socket.
-            }
+            await CloseSocketBoundedAsync(tempSocket, "AuthComplete", _options.ShutdownTimeout).ConfigureAwait(false);
         }
+    }
+
+    private static LoginResults? TryParseAuthLoginResponse(ReadOnlySpan<byte> utf8Json, string expectedMessageId, string command, string wsUrl)
+    {
+        var envelope = ScanEnvelope(utf8Json);
+        if (!string.Equals(envelope.MessageId, expectedMessageId, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (envelope.HasErrorCode)
+        {
+            return new LoginResults
+            {
+                Success = false,
+                Error = envelope.ErrorDetails ?? $"Music Assistant command '{command}' failed (error {envelope.ErrorCode})."
+            };
+        }
+
+        var authResp = JsonSerializer.Deserialize(utf8Json, MusicAssistantJsonContext.Default.AuthResponse);
+        if (authResp?.Result is null)
+        {
+            return new LoginResults { Success = false, Error = "No response from server." };
+        }
+
+        if (!authResp.Result.Success)
+        {
+            return new LoginResults
+            {
+                Success = false,
+                Error = authResp.Result.Error ?? "Authentication failed."
+            };
+        }
+
+        return new LoginResults
+        {
+            Success = true,
+            Credentials = new MusicAssistantCredentials
+            {
+                Token = authResp.Result.AccessToken,
+                BaseUrl = wsUrl
+            }
+        };
     }
 
     /// <inheritdoc />
     public Task<T> SendAsync<T>(MessageBase message, CancellationToken cancellationToken = default)
-    {
-        if (MusicAssistantJsonContext.Default.GetTypeInfo(typeof(T)) is not JsonTypeInfo<T> typeInfo)
-        {
-            throw new NotSupportedException($"Type '{typeof(T).FullName}' is not registered in {nameof(MusicAssistantJsonContext)}.");
-        }
-
-        return SendAsync(message, typeInfo, cancellationToken);
-    }
+        => SendAsync(message, JsonTypeInfoCache<T>.TypeInfo, cancellationToken);
 
     /// <summary>Sends a command message and awaits a typed response using an explicit <see cref="JsonTypeInfo{T}"/>.</summary>
     public Task<T> SendAsync<T>(MessageBase message, JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken = default)
@@ -350,9 +534,9 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(message);
 
-        return SendCoreAsync(message, json =>
+        return SendCoreAsync(message, utf8Json =>
         {
-            var result = JsonSerializer.Deserialize(json, typeInfo);
+            var result = JsonSerializer.Deserialize(utf8Json, typeInfo);
             if (result is null)
             {
                 throw new MusicAssistantException($"Failed to deserialize response for command '{message.Command}' as {typeof(T).Name}.", message.Command);
@@ -367,12 +551,14 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(message);
 
-        await SendCoreAsync(message, _ => true, cancellationToken).ConfigureAwait(false);
+        await SendCoreAsync(message, static _ => true, cancellationToken).ConfigureAwait(false);
     }
+
+    private delegate TResult Utf8Parser<out TResult>(ReadOnlySpan<byte> utf8Json);
 
     private async Task<TResult> SendCoreAsync<TResult>(
         MessageBase message,
-        Func<string, TResult> parser,
+        Utf8Parser<TResult> parser,
         CancellationToken cancellationToken)
     {
         if (!IsConnected)
@@ -383,11 +569,11 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         var tcs = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new PendingRequest(
             message.Command,
-            onComplete: json =>
+            onComplete: utf8Json =>
             {
                 try
                 {
-                    tcs.TrySetResult(parser(json));
+                    tcs.TrySetResult(parser(utf8Json));
                 }
                 catch (Exception ex)
                 {
@@ -401,12 +587,7 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             throw new InvalidOperationException($"Duplicate message ID '{message.MessageId}'.");
         }
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (_options.DefaultRequestTimeout > TimeSpan.Zero && _options.DefaultRequestTimeout != Timeout.InfiniteTimeSpan)
-        {
-            timeoutCts.CancelAfter(_options.DefaultRequestTimeout);
-        }
-
+        using var timeoutCts = CreateLinkedTimeoutCts(_options.DefaultRequestTimeout, cancellationToken);
         await using var reg = timeoutCts.Token.Register(() =>
         {
             if (_pending.TryRemove(message.MessageId, out _))
@@ -424,7 +605,7 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
 
         try
         {
-            SendRaw(message.ToJson());
+            await SendRawAsync(message.ToUtf8Bytes(), timeoutCts.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -435,50 +616,49 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         return await tcs.Task.ConfigureAwait(false);
     }
 
-    private void SendRaw(string json)
+    private async Task SendRawAsync(ReadOnlyMemory<byte> utf8Bytes, CancellationToken cancellationToken)
     {
         if (FrameSenderOverride is not null)
         {
-            FrameSenderOverride(json);
+            FrameSenderOverride(Encoding.UTF8.GetString(utf8Bytes.Span));
             return;
         }
 
-        if (_client is null || !_client.IsRunning)
+        await _sendSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            throw new InvalidOperationException("WebSocket client is not running.");
-        }
+            var socket = _socket;
+            if (socket is null || socket.State != WebSocketState.Open)
+            {
+                throw new InvalidOperationException("WebSocket client is not running.");
+            }
 
-        _client.Send(json);
+            await socket.SendAsync(utf8Bytes, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendSemaphore.Release();
+        }
     }
 
     private async Task<bool> AuthenticateAsync(string token, CancellationToken cancellationToken)
     {
         var auth = new Auth
         {
-            MessageId = $"auth-{Guid.NewGuid()}"
+            MessageId = $"auth-{Guid.NewGuid():N}"
         };
         auth.SetArg("token", token, MusicAssistantJsonContext.Default.String);
 
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = new PendingRequest(
             Commands.Auth,
-            onComplete: json =>
+            onComplete: utf8Json =>
             {
                 try
                 {
-                    using var doc = JsonDocument.Parse(json);
-                    if (doc.RootElement.TryGetProperty("result", out var resultProp) &&
-                        resultProp.ValueKind == JsonValueKind.Object &&
-                        resultProp.TryGetProperty("authenticated", out var authProp) &&
-                        authProp.ValueKind == JsonValueKind.False)
-                    {
-                        _isAuthenticated = false;
-                        tcs.TrySetResult(false);
-                        return;
-                    }
-
-                    _isAuthenticated = true;
-                    tcs.TrySetResult(true);
+                    var authenticated = ParseAuthResult(utf8Json);
+                    _isAuthenticated = authenticated;
+                    tcs.TrySetResult(authenticated);
                 }
                 catch (Exception ex)
                 {
@@ -503,16 +683,93 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             }
         });
 
-        SendRaw(auth.ToJson());
+        try
+        {
+            await SendRawAsync(auth.ToUtf8Bytes(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _pending.TryRemove(auth.MessageId, out _);
+            _isAuthenticated = false;
+            tcs.TrySetException(ex);
+        }
+
         return await tcs.Task.ConfigureAwait(false);
+    }
+
+    private static bool ParseAuthResult(ReadOnlySpan<byte> utf8Json)
+    {
+        var reader = new Utf8JsonReader(utf8Json);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            return true;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                continue;
+
+            var isResult = reader.ValueTextEquals("result"u8);
+            if (!reader.Read())
+                break;
+
+            if (isResult && reader.TokenType == JsonTokenType.StartObject)
+            {
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+                {
+                    if (reader.TokenType != JsonTokenType.PropertyName)
+                        continue;
+
+                    var isAuthenticated = reader.ValueTextEquals("authenticated"u8);
+                    if (!reader.Read())
+                        break;
+
+                    if (isAuthenticated && reader.TokenType == JsonTokenType.False)
+                        return false;
+
+                    reader.Skip();
+                }
+                return true;
+            }
+
+            reader.Skip();
+        }
+
+        return true;
     }
 
     internal void ProcessIncomingMessage(string text)
     {
-        JsonDocument doc;
+        if (string.IsNullOrEmpty(text))
+            return;
+
+        var byteCount = Encoding.UTF8.GetByteCount(text);
+        if (byteCount <= 4096)
+        {
+            Span<byte> stackBytes = stackalloc byte[byteCount];
+            var written = Encoding.UTF8.GetBytes(text, stackBytes);
+            ProcessIncomingMessage(stackBytes[..written]);
+        }
+        else
+        {
+            var rented = ArrayPool<byte>.Shared.Rent(byteCount);
+            try
+            {
+                var written = Encoding.UTF8.GetBytes(text, rented);
+                ProcessIncomingMessage(rented.AsSpan(0, written));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+    }
+
+    internal void ProcessIncomingMessage(ReadOnlySpan<byte> utf8Json)
+    {
+        EnvelopeInfo envelope;
         try
         {
-            doc = JsonDocument.Parse(text);
+            envelope = ScanEnvelope(utf8Json);
         }
         catch (JsonException ex)
         {
@@ -520,150 +777,297 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             return;
         }
 
-        using (doc)
+        if (!envelope.IsObject)
+            return;
+
+        // Server greeting (contains server_id and no message_id).
+        if (envelope.MessageId is null && envelope.HasServerId)
         {
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
+            try
+            {
+                ServerInfo = JsonSerializer.Deserialize(utf8Json, MusicAssistantJsonContext.Default.ServerInfo);
+            }
+            catch (JsonException ex)
+            {
+                _logger.LogWarning(ex, "Failed to deserialize ServerInfo greeting.");
+            }
+            return;
+        }
+
+        // Command response routing (supports error frames and partial: true chunk accumulation).
+        if (envelope.MessageId is not null && _pending.TryGetValue(envelope.MessageId, out var pending))
+        {
+            if (envelope.HasErrorCode)
+            {
+                _pending.TryRemove(envelope.MessageId, out _);
+                var message = !string.IsNullOrWhiteSpace(envelope.ErrorDetails)
+                    ? $"Music Assistant command '{pending.Command}' failed (error {envelope.ErrorCode}): {envelope.ErrorDetails}"
+                    : $"Music Assistant command '{pending.Command}' failed (error {envelope.ErrorCode}).";
+                pending.OnError(new MusicAssistantException(message, pending.Command, envelope.ErrorCode, envelope.ErrorDetails));
                 return;
+            }
 
-            // Server greeting (contains server_id and no message_id).
-            if (!root.TryGetProperty("message_id", out var messageIdProp) &&
-                root.TryGetProperty("server_id", out _))
+            if (envelope.IsPartial)
             {
-                try
-                {
-                    ServerInfo = JsonSerializer.Deserialize(text, MusicAssistantJsonContext.Default.ServerInfo);
-                }
-                catch (JsonException ex)
-                {
-                    _logger.LogWarning(ex, "Failed to deserialize ServerInfo greeting.");
-                }
+                AppendPartialResult(pending, envelope.MessageId, utf8Json, envelope.ResultArrayStart, envelope.ResultArrayEnd);
                 return;
             }
 
-            // Command response routing (supports error frames and partial: true chunk accumulation).
-            if (messageIdProp.ValueKind == JsonValueKind.String)
+            _pending.TryRemove(envelope.MessageId, out _);
+
+            if (pending.PartialBuffer is not null)
             {
-                var messageId = messageIdProp.GetString();
-                if (messageId is not null && _pending.TryGetValue(messageId, out var pending))
-                {
-                    if (TryExtractError(root, pending.Command, out var errorException))
-                    {
-                        _pending.TryRemove(messageId, out _);
-                        pending.OnError(errorException);
-                        return;
-                    }
-
-                    var isPartial = root.TryGetProperty("partial", out var partialProp) &&
-                                    partialProp.ValueKind == JsonValueKind.True;
-
-                    if (isPartial)
-                    {
-                        pending.PartialArrayElements ??= [];
-                        if (root.TryGetProperty("result", out var partialResult) &&
-                            partialResult.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var item in partialResult.EnumerateArray())
-                            {
-                                pending.PartialArrayElements.Add(item.GetRawText());
-                            }
-                        }
-                        return;
-                    }
-
-                    _pending.TryRemove(messageId, out _);
-
-                    if (pending.PartialArrayElements is { Count: > 0 })
-                    {
-                        if (root.TryGetProperty("result", out var finalResult) &&
-                            finalResult.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var item in finalResult.EnumerateArray())
-                            {
-                                pending.PartialArrayElements.Add(item.GetRawText());
-                            }
-                        }
-
-                        var sb = new StringBuilder();
-                        sb.Append("{\"message_id\":");
-                        sb.Append(JsonSerializer.Serialize(messageId, MusicAssistantJsonContext.Default.String));
-                        sb.Append(",\"partial\":false,\"result\":[");
-                        sb.AppendJoin(',', pending.PartialArrayElements);
-                        sb.Append("]}");
-                        pending.OnComplete(sb.ToString());
-                        return;
-                    }
-
-                    pending.OnComplete(text);
-                    return;
-                }
+                AppendPartialResult(pending, envelope.MessageId, utf8Json, envelope.ResultArrayStart, envelope.ResultArrayEnd);
+                pending.PartialBuffer.Write(PartialSuffix);
+                pending.OnComplete(pending.PartialBuffer.WrittenSpan);
+                return;
             }
 
-            // Server event dispatch.
-            if (root.TryGetProperty("event", out _))
-            {
-                DispatchEvent(text);
-            }
+            pending.OnComplete(utf8Json);
+            return;
+        }
+
+        // Server event dispatch.
+        if (envelope.EventName is not null)
+        {
+            DispatchEvent(utf8Json, envelope.EventName, envelope.ObjectId, envelope.QueueTimeData);
         }
     }
 
-    private void DispatchEvent(string text)
+    private static void AppendPartialResult(
+        PendingRequest pending,
+        string messageId,
+        ReadOnlySpan<byte> utf8Json,
+        int arrayStart,
+        int arrayEnd)
+    {
+        if (pending.PartialBuffer is null)
+        {
+            var writerBuffer = new ArrayBufferWriter<byte>(Math.Max(4096, utf8Json.Length * 2));
+            writerBuffer.Write(PartialPrefixStart);
+            var idBytes = JsonSerializer.SerializeToUtf8Bytes(messageId, MusicAssistantJsonContext.Default.String);
+            writerBuffer.Write(idBytes);
+            writerBuffer.Write(PartialPrefixEnd);
+            pending.PartialBuffer = writerBuffer;
+        }
+
+        if (arrayStart < 0 || arrayEnd <= arrayStart + 1)
+            return;
+
+        var interior = utf8Json.Slice(arrayStart + 1, arrayEnd - arrayStart - 2).Trim(" \t\r\n"u8);
+        if (interior.IsEmpty)
+            return;
+
+        if (pending.HasPartialElements)
+        {
+            pending.PartialBuffer.Write(","u8);
+        }
+        pending.PartialBuffer.Write(interior);
+        pending.HasPartialElements = true;
+    }
+
+    private void DispatchEvent(ReadOnlySpan<byte> utf8Json, string eventName, string? objectId, float? queueTimeData)
     {
         try
         {
-            var baseEvent = JsonSerializer.Deserialize(text, MusicAssistantJsonContext.Default.BaseEventResponse);
-            if (baseEvent is null)
-                return;
+            var eventType = FallbackEnumConverter<EventType>.Parse(eventName);
 
-            BaseEventResponse? typed = baseEvent.EventName switch
+            // Fast path for high-frequency queue_time_updated ticks: zero JsonSerializer call.
+            if (eventType == EventType.QueueTimeUpdated && queueTimeData.HasValue)
+            {
+                PublishEvent(new PlayerQueueTimeUpdatedEventResponse
+                {
+                    EventName = EventType.QueueTimeUpdated,
+                    ObjectId = objectId,
+                    Data = queueTimeData.Value
+                });
+                return;
+            }
+
+            BaseEventResponse? typed = eventType switch
             {
                 EventType.MediaItemAdded or EventType.MediaItemUpdated or EventType.MediaItemDeleted
-                    => JsonSerializer.Deserialize(text, MusicAssistantJsonContext.Default.MediaItemEventResponse),
+                    => JsonSerializer.Deserialize(utf8Json, MusicAssistantJsonContext.Default.MediaItemEventResponse),
                 EventType.MediaItemPlayed
-                    => JsonSerializer.Deserialize(text, MusicAssistantJsonContext.Default.MediaItemEvent2Response),
+                    => JsonSerializer.Deserialize(utf8Json, MusicAssistantJsonContext.Default.MediaItemEvent2Response),
                 EventType.PlayerAdded or EventType.PlayerUpdated or EventType.PlayerRemoved or EventType.PlayerConfigUpdated
-                    => JsonSerializer.Deserialize(text, MusicAssistantJsonContext.Default.PlayerEventResponse),
+                    => JsonSerializer.Deserialize(utf8Json, MusicAssistantJsonContext.Default.PlayerEventResponse),
                 EventType.QueueAdded or EventType.QueueUpdated or EventType.QueueItemsUpdated
-                    => JsonSerializer.Deserialize(text, MusicAssistantJsonContext.Default.PlayerQueueEventResponse),
+                    => JsonSerializer.Deserialize(utf8Json, MusicAssistantJsonContext.Default.PlayerQueueEventResponse),
                 EventType.QueueTimeUpdated
-                    => JsonSerializer.Deserialize(text, MusicAssistantJsonContext.Default.PlayerQueueTimeUpdatedEventResponse),
-                _ => baseEvent
+                    => JsonSerializer.Deserialize(utf8Json, MusicAssistantJsonContext.Default.PlayerQueueTimeUpdatedEventResponse),
+                _ => JsonSerializer.Deserialize(utf8Json, MusicAssistantJsonContext.Default.BaseEventResponse)
             };
 
             if (typed is not null)
             {
-                _subject.OnNext(typed);
+                PublishEvent(typed);
             }
         }
         catch (JsonException ex)
         {
-            _logger.LogError(ex, "Failed to deserialize Music Assistant event payload.");
+            _logger.LogError(ex, "Failed to deserialize Music Assistant event payload '{EventName}'.", eventName);
         }
     }
 
-    private static bool TryExtractError(JsonElement root, string command, out MusicAssistantException exception)
+    private void PublishEvent(BaseEventResponse ev)
     {
-        if (root.TryGetProperty("error_code", out var errorCodeProp) && errorCodeProp.ValueKind != JsonValueKind.Null)
+        try
         {
-            int? code = errorCodeProp.TryGetInt32(out var parsedCode) ? parsedCode : null;
-            string? details = null;
-            if (root.TryGetProperty("details", out var detailsProp))
+            _events.OnNext(ev);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unhandled exception in WebSocket event subscriber.");
+        }
+    }
+
+    private struct EnvelopeInfo
+    {
+        public bool IsObject;
+        public string? MessageId;
+        public bool HasServerId;
+        public bool HasErrorCode;
+        public int? ErrorCode;
+        public string? ErrorDetails;
+        public bool IsPartial;
+        public string? EventName;
+        public string? ObjectId;
+        public float? QueueTimeData;
+        public int ResultArrayStart;
+        public int ResultArrayEnd;
+    }
+
+    private static EnvelopeInfo ScanEnvelope(ReadOnlySpan<byte> utf8Json)
+    {
+        var info = new EnvelopeInfo
+        {
+            ResultArrayStart = -1,
+            ResultArrayEnd = -1
+        };
+
+        var reader = new Utf8JsonReader(utf8Json);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            return info;
+
+        info.IsObject = true;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                continue;
+
+            if (reader.ValueTextEquals("message_id"u8))
             {
-                details = detailsProp.ValueKind == JsonValueKind.String
-                    ? detailsProp.GetString()
-                    : detailsProp.GetRawText();
+                if (!reader.Read()) break;
+                if (reader.TokenType == JsonTokenType.String)
+                    info.MessageId = reader.GetString();
+                else
+                    reader.Skip();
             }
-
-            var message = !string.IsNullOrWhiteSpace(details)
-                ? $"Music Assistant command '{command}' failed (error {code}): {details}"
-                : $"Music Assistant command '{command}' failed (error {code}).";
-
-            exception = new MusicAssistantException(message, command, code, details);
-            return true;
+            else if (reader.ValueTextEquals("server_id"u8))
+            {
+                if (!reader.Read()) break;
+                info.HasServerId = true;
+                reader.Skip();
+            }
+            else if (reader.ValueTextEquals("error_code"u8))
+            {
+                if (!reader.Read()) break;
+                if (reader.TokenType != JsonTokenType.Null)
+                {
+                    info.HasErrorCode = true;
+                    if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var code))
+                        info.ErrorCode = code;
+                    else
+                        reader.Skip();
+                }
+            }
+            else if (reader.ValueTextEquals("details"u8))
+            {
+                if (!reader.Read()) break;
+                if (reader.TokenType == JsonTokenType.String)
+                {
+                    info.ErrorDetails = reader.GetString();
+                }
+                else
+                {
+                    var start = (int)reader.TokenStartIndex;
+                    reader.Skip();
+                    var end = (int)reader.BytesConsumed;
+                    info.ErrorDetails = Encoding.UTF8.GetString(utf8Json.Slice(start, end - start));
+                }
+            }
+            else if (reader.ValueTextEquals("partial"u8))
+            {
+                if (!reader.Read()) break;
+                if (reader.TokenType == JsonTokenType.True)
+                    info.IsPartial = true;
+                else
+                    reader.Skip();
+            }
+            else if (reader.ValueTextEquals("event"u8))
+            {
+                if (!reader.Read()) break;
+                if (reader.TokenType == JsonTokenType.String)
+                    info.EventName = reader.GetString();
+                else
+                    reader.Skip();
+            }
+            else if (reader.ValueTextEquals("object_id"u8))
+            {
+                if (!reader.Read()) break;
+                if (reader.TokenType == JsonTokenType.String)
+                    info.ObjectId = reader.GetString();
+                else
+                    reader.Skip();
+            }
+            else if (reader.ValueTextEquals("data"u8))
+            {
+                if (!reader.Read()) break;
+                if (reader.TokenType == JsonTokenType.Number && reader.TryGetSingle(out var floatVal))
+                    info.QueueTimeData = floatVal;
+                else
+                    reader.Skip();
+            }
+            else if (reader.ValueTextEquals("result"u8))
+            {
+                if (!reader.Read()) break;
+                if (reader.TokenType == JsonTokenType.StartArray)
+                {
+                    info.ResultArrayStart = (int)reader.TokenStartIndex;
+                    reader.Skip();
+                    info.ResultArrayEnd = (int)reader.BytesConsumed;
+                }
+                else
+                {
+                    reader.Skip();
+                }
+            }
+            else
+            {
+                if (!reader.Read()) break;
+                reader.Skip();
+            }
         }
 
-        exception = null!;
-        return false;
+        return info;
+    }
+
+    private static CancellationTokenSource CreateLinkedTimeoutCts(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var hasTimeout = timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan;
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return hasTimeout ? new CancellationTokenSource(timeout) : new CancellationTokenSource();
+        }
+
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (hasTimeout)
+        {
+            cts.CancelAfter(timeout);
+        }
+        return cts;
     }
 
     private void FailAllPending(Exception exception)
@@ -686,14 +1090,21 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             return;
 
         _disposed = true;
+        _userDisconnected = true;
         _isAuthenticated = false;
         FailAllPending(new ObjectDisposedException(nameof(MusicAssistantClientWs)));
 
-        _reconnectionSubscription?.Dispose();
-        _messageSubscription?.Dispose();
-        _client?.Dispose();
-        _subject.OnCompleted();
-        _subject.Dispose();
+        var loopCts = _receiveLoopCts;
+        _receiveLoopCts = null;
+        try { loopCts?.Cancel(); } catch { }
+
+        var socket = Interlocked.Exchange(ref _socket, null);
+        try { socket?.Abort(); } catch { }
+        socket?.Dispose();
+        loopCts?.Dispose();
+
+        _events.Dispose();
+        _sendSemaphore.Dispose();
         _connectSemaphore.Dispose();
         GC.SuppressFinalize(this);
     }
@@ -706,8 +1117,8 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
 
         await DisconnectAsync().ConfigureAwait(false);
         _disposed = true;
-        _subject.OnCompleted();
-        _subject.Dispose();
+        _events.Dispose();
+        _sendSemaphore.Dispose();
         _connectSemaphore.Dispose();
         GC.SuppressFinalize(this);
     }

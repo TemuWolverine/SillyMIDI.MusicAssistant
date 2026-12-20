@@ -8,18 +8,18 @@ public class Audiobook : MediaItemBase
     public string? Publisher { get; set; }
 
     [JsonPropertyName("authors")]
-    public List<object>? Authors { get; set; }
+    public List<string>? Authors { get; set; }
 
     [JsonPropertyName("narrators")]
-    public List<object>? Narrators { get; set; }
+    public List<string>? Narrators { get; set; }
 
     [JsonPropertyName("duration")]
-    public int Duration { get; set; }
+    public double Duration { get; set; }
 
     [JsonPropertyName("fully_played")]
     public bool? FullyPlayed { get; set; }
 
     [JsonPropertyName("resume_position_ms")]
-    public int? ResumePositionMs { get; set; }
+    public double? ResumePositionMs { get; set; }
 }
 

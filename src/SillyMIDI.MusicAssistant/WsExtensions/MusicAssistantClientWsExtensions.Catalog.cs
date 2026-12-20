@@ -13,10 +13,10 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Return what the Marketplace suggests the calling user adds, and why. Only providers the user may add and has not set up are suggested. Providers of the community catalog are only suggested to a user who manages the server, while the community catalog is enabled.</summary>
     [ToRpc]
-    public static async Task<CatalogRecommendationListResponse> CatalogRecommendationsAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
+    public static Task<CatalogRecommendationListResponse> CatalogRecommendationsAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.CatalogRecommendations);
-        return await SendAsync<CatalogRecommendationListResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<CatalogRecommendationListResponse>(c, m, cancellationToken);
     }
 
 }

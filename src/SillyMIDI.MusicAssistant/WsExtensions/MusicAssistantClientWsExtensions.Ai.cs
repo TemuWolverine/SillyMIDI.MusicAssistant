@@ -13,19 +13,19 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Return the available engines, of one kind or of all kinds.</summary>
     [ToRpc]
-    public static async Task<EngineInfoListResponse> AiEnginesAsync(this MusicAssistantClientWs c, EngineKind? kind = null, CancellationToken cancellationToken = default)
+    public static Task<EngineInfoListResponse> AiEnginesAsync(this MusicAssistantClientWs c, EngineKind? kind = null, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.AiEngines);
         m.AddValue("kind", kind, MusicAssistantJsonContext.Default.EngineKind);
-        return await SendAsync<EngineInfoListResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<EngineInfoListResponse>(c, m, cancellationToken);
     }
 
     /// <summary>Return each engine setting of the core modules and providers, with its engine.</summary>
     [ToRpc]
-    public static async Task<EngineUsageListResponse> AiUsageAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
+    public static Task<EngineUsageListResponse> AiUsageAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.AiUsage);
-        return await SendAsync<EngineUsageListResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<EngineUsageListResponse>(c, m, cancellationToken);
     }
 
 }

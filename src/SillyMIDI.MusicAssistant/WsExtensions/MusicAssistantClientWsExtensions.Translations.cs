@@ -13,10 +13,10 @@ public static partial class MusicAssistantClientWsExtensions
 {
     /// <summary>Return the list of available UI locales (sorted).</summary>
     [ToRpc]
-    public static async Task<StringArrayResponse> TranslationsLocalesAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
+    public static Task<StringArrayResponse> TranslationsLocalesAsync(this MusicAssistantClientWs c, CancellationToken cancellationToken = default)
     {
         var m = new Message(Commands.TranslationsLocales);
-        return await SendAsync<StringArrayResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<StringArrayResponse>(c, m, cancellationToken);
     }
 
 }

@@ -11,7 +11,7 @@ public static partial class MusicAssistantClientWsExtensions
     /// Executes an arbitrary Music Assistant command using pre-serialized <see cref="JsonElement"/> arguments (100% trim/AOT-safe).
     /// </summary>
     [ToRpc]
-    public static async Task<JsonElementResponse> ExecuteCommandAsync(
+    public static Task<JsonElementResponse> ExecuteCommandAsync(
         this MusicAssistantClientWs c,
         string command,
         IReadOnlyDictionary<string, JsonElement>? args = null,
@@ -28,7 +28,7 @@ public static partial class MusicAssistantClientWsExtensions
             }
         }
 
-        return await SendAsync<JsonElementResponse>(c, m, cancellationToken).ConfigureAwait(false);
+        return SendAsync<JsonElementResponse>(c, m, cancellationToken);
     }
 
     /// <summary>

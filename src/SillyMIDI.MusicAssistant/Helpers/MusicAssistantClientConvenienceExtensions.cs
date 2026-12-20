@@ -179,12 +179,17 @@ public static class MusicAssistantClientConvenienceExtensions
         var player = await RequirePlayerWsAsync(c, playerNameOrId, cancellationToken).ConfigureAwait(false);
         var playerId = player.PlayerId!;
 
-        if (level.HasValue)
+        if (level.HasValue && muted.HasValue)
+        {
+            await Task.WhenAll(
+                c.PlayersCmdVolumeSetAsync(playerId, Math.Clamp(level.Value, 0, 100), cancellationToken),
+                c.PlayersCmdVolumeMuteAsync(playerId, muted.Value, cancellationToken)).ConfigureAwait(false);
+        }
+        else if (level.HasValue)
         {
             await c.PlayersCmdVolumeSetAsync(playerId, Math.Clamp(level.Value, 0, 100), cancellationToken).ConfigureAwait(false);
         }
-
-        if (muted.HasValue)
+        else if (muted.HasValue)
         {
             await c.PlayersCmdVolumeMuteAsync(playerId, muted.Value, cancellationToken).ConfigureAwait(false);
         }
@@ -209,12 +214,17 @@ public static class MusicAssistantClientConvenienceExtensions
         var queueId = queue.Result?.QueueId
             ?? throw new MusicAssistantException($"Player '{playerNameOrId}' does not have an active queue.");
 
-        if (shuffle.HasValue)
+        if (shuffle.HasValue && repeat.HasValue)
+        {
+            await Task.WhenAll(
+                c.PlayerQueuesShuffleAsync(queueId, shuffle.Value, cancellationToken: cancellationToken),
+                c.PlayerQueuesRepeatAsync(queueId, repeat.Value, cancellationToken: cancellationToken)).ConfigureAwait(false);
+        }
+        else if (shuffle.HasValue)
         {
             await c.PlayerQueuesShuffleAsync(queueId, shuffle.Value, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
-
-        if (repeat.HasValue)
+        else if (repeat.HasValue)
         {
             await c.PlayerQueuesRepeatAsync(queueId, repeat.Value, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
@@ -349,37 +359,46 @@ public static class MusicAssistantClientConvenienceExtensions
         var clamped = Math.Clamp(limit, 1, 50);
         bool Want(MediaType t) => mediaType is null or MediaType.Unknown || mediaType == t;
 
-        var tracks = Want(MediaType.Track)
-            ? (await c.MusicTracksLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false)).Result ?? []
-            : [];
-        var albums = Want(MediaType.Album)
-            ? (await c.MusicAlbumsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false)).Result ?? []
-            : [];
-        var artists = Want(MediaType.Artist)
-            ? (await c.MusicArtistsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false)).Result ?? []
-            : [];
-        var playlists = Want(MediaType.Playlist)
-            ? (await c.MusicPlaylistsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false)).Result ?? []
-            : [];
-        var radios = Want(MediaType.Radio)
-            ? (await c.MusicRadiosLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false)).Result ?? []
-            : [];
-        var podcasts = Want(MediaType.Podcast)
-            ? (await c.MusicPodcastsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false)).Result ?? []
-            : [];
-        var audiobooks = Want(MediaType.Audiobook)
-            ? (await c.MusicAudiobooksLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false)).Result ?? []
-            : [];
+        var tracksTask = Want(MediaType.Track)
+            ? c.MusicTracksLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var albumsTask = Want(MediaType.Album)
+            ? c.MusicAlbumsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var artistsTask = Want(MediaType.Artist)
+            ? c.MusicArtistsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var playlistsTask = Want(MediaType.Playlist)
+            ? c.MusicPlaylistsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var radiosTask = Want(MediaType.Radio)
+            ? c.MusicRadiosLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var podcastsTask = Want(MediaType.Podcast)
+            ? c.MusicPodcastsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var audiobooksTask = Want(MediaType.Audiobook)
+            ? c.MusicAudiobooksLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+
+        await Task.WhenAll(
+            tracksTask ?? Task.CompletedTask,
+            albumsTask ?? Task.CompletedTask,
+            artistsTask ?? Task.CompletedTask,
+            playlistsTask ?? Task.CompletedTask,
+            radiosTask ?? Task.CompletedTask,
+            podcastsTask ?? Task.CompletedTask,
+            audiobooksTask ?? Task.CompletedTask).ConfigureAwait(false);
 
         return new FavoritesResult
         {
-            Tracks = tracks,
-            Albums = albums,
-            Artists = artists,
-            Playlists = playlists,
-            Radios = radios,
-            Podcasts = podcasts,
-            Audiobooks = audiobooks
+            Tracks = tracksTask?.Result.Result ?? [],
+            Albums = albumsTask?.Result.Result ?? [],
+            Artists = artistsTask?.Result.Result ?? [],
+            Playlists = playlistsTask?.Result.Result ?? [],
+            Radios = radiosTask?.Result.Result ?? [],
+            Podcasts = podcastsTask?.Result.Result ?? [],
+            Audiobooks = audiobooksTask?.Result.Result ?? []
         };
     }
 
@@ -546,12 +565,17 @@ public static class MusicAssistantClientConvenienceExtensions
         var player = await RequirePlayerRpcAsync(c, playerNameOrId, cancellationToken).ConfigureAwait(false);
         var playerId = player.PlayerId!;
 
-        if (level.HasValue)
+        if (level.HasValue && muted.HasValue)
+        {
+            await Task.WhenAll(
+                c.PlayersCmdVolumeSetAsync(playerId, Math.Clamp(level.Value, 0, 100), cancellationToken),
+                c.PlayersCmdVolumeMuteAsync(playerId, muted.Value, cancellationToken)).ConfigureAwait(false);
+        }
+        else if (level.HasValue)
         {
             await c.PlayersCmdVolumeSetAsync(playerId, Math.Clamp(level.Value, 0, 100), cancellationToken).ConfigureAwait(false);
         }
-
-        if (muted.HasValue)
+        else if (muted.HasValue)
         {
             await c.PlayersCmdVolumeMuteAsync(playerId, muted.Value, cancellationToken).ConfigureAwait(false);
         }
@@ -576,12 +600,17 @@ public static class MusicAssistantClientConvenienceExtensions
         var queueId = queue?.QueueId
             ?? throw new MusicAssistantException($"Player '{playerNameOrId}' does not have an active queue.");
 
-        if (shuffle.HasValue)
+        if (shuffle.HasValue && repeat.HasValue)
+        {
+            await Task.WhenAll(
+                c.PlayerQueuesShuffleAsync(queueId, shuffle.Value, cancellationToken: cancellationToken),
+                c.PlayerQueuesRepeatAsync(queueId, repeat.Value, cancellationToken: cancellationToken)).ConfigureAwait(false);
+        }
+        else if (shuffle.HasValue)
         {
             await c.PlayerQueuesShuffleAsync(queueId, shuffle.Value, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
-
-        if (repeat.HasValue)
+        else if (repeat.HasValue)
         {
             await c.PlayerQueuesRepeatAsync(queueId, repeat.Value, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
@@ -715,37 +744,46 @@ public static class MusicAssistantClientConvenienceExtensions
         var clamped = Math.Clamp(limit, 1, 50);
         bool Want(MediaType t) => mediaType is null or MediaType.Unknown || mediaType == t;
 
-        var tracks = Want(MediaType.Track)
-            ? await c.MusicTracksLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false) ?? []
-            : [];
-        var albums = Want(MediaType.Album)
-            ? await c.MusicAlbumsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false) ?? []
-            : [];
-        var artists = Want(MediaType.Artist)
-            ? await c.MusicArtistsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false) ?? []
-            : [];
-        var playlists = Want(MediaType.Playlist)
-            ? await c.MusicPlaylistsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false) ?? []
-            : [];
-        var radios = Want(MediaType.Radio)
-            ? await c.MusicRadiosLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false) ?? []
-            : [];
-        var podcasts = Want(MediaType.Podcast)
-            ? await c.MusicPodcastsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false) ?? []
-            : [];
-        var audiobooks = Want(MediaType.Audiobook)
-            ? await c.MusicAudiobooksLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken).ConfigureAwait(false) ?? []
-            : [];
+        var tracksTask = Want(MediaType.Track)
+            ? c.MusicTracksLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var albumsTask = Want(MediaType.Album)
+            ? c.MusicAlbumsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var artistsTask = Want(MediaType.Artist)
+            ? c.MusicArtistsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var playlistsTask = Want(MediaType.Playlist)
+            ? c.MusicPlaylistsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var radiosTask = Want(MediaType.Radio)
+            ? c.MusicRadiosLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var podcastsTask = Want(MediaType.Podcast)
+            ? c.MusicPodcastsLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+        var audiobooksTask = Want(MediaType.Audiobook)
+            ? c.MusicAudiobooksLibraryItemsAsync(favorite: true, limit: clamped, cancellationToken: cancellationToken)
+            : null;
+
+        await Task.WhenAll(
+            tracksTask ?? Task.CompletedTask,
+            albumsTask ?? Task.CompletedTask,
+            artistsTask ?? Task.CompletedTask,
+            playlistsTask ?? Task.CompletedTask,
+            radiosTask ?? Task.CompletedTask,
+            podcastsTask ?? Task.CompletedTask,
+            audiobooksTask ?? Task.CompletedTask).ConfigureAwait(false);
 
         return new FavoritesResult
         {
-            Tracks = tracks,
-            Albums = albums,
-            Artists = artists,
-            Playlists = playlists,
-            Radios = radios,
-            Podcasts = podcasts,
-            Audiobooks = audiobooks
+            Tracks = tracksTask?.Result ?? [],
+            Albums = albumsTask?.Result ?? [],
+            Artists = artistsTask?.Result ?? [],
+            Playlists = playlistsTask?.Result ?? [],
+            Radios = radiosTask?.Result ?? [],
+            Podcasts = podcastsTask?.Result ?? [],
+            Audiobooks = audiobooksTask?.Result ?? []
         };
     }
 
