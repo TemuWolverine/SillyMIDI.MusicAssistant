@@ -5,7 +5,7 @@ namespace SillyMIDI.MusicAssistant.Models;
 public class Track : MediaItemBase
 {
     [JsonPropertyName("duration")]
-    public int Duration { get; set; }
+    public double Duration { get; set; }
 
     [JsonPropertyName("artists")]
     public List<Artist>? Artists { get; set; }
