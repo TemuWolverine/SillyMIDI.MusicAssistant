@@ -372,7 +372,7 @@ public class MusicAssistantClientWs
 
         try
         {
-            var e = JsonSerializer.Deserialize<BaseEventResponse>(response.Text, MusicAssistantClient.SerializerOptions);
+            var e = JsonSerializer.Deserialize(response.Text, MusicAssistantJsonContext.Default.BaseEventResponse);
             if (e == null)
                 return;
 

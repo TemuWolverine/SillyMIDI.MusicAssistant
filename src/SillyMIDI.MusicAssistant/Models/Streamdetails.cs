@@ -9,7 +9,7 @@ public class Streamdetails
     [JsonPropertyName("audio_format")] public AudioFormat? AudioFormat { get; set; }
     [JsonPropertyName("media_type")] public string? MediaType { get; set; }
     [JsonPropertyName("stream_type")] public string? StreamType { get; set; }
-    [JsonPropertyName("duration")] public int Duration { get; set; }
+    [JsonPropertyName("duration")] public double? Duration { get; set; }
     [JsonPropertyName("size")] public object? Size { get; set; }
     [JsonPropertyName("stream_metadata")] public object? StreamMetadata { get; set; }
     [JsonPropertyName("loudness")] public object? Loudness { get; set; }

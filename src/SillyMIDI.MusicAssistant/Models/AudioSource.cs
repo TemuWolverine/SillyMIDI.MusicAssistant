@@ -5,7 +5,7 @@ namespace SillyMIDI.MusicAssistant.Models;
 public class AudioSource : MediaItemBase
 {
     [JsonPropertyName("duration")]
-    public int? Duration { get; set; }
+    public double? Duration { get; set; }
 
     [JsonPropertyName("can_play_pause")]
     public bool CanPlayPause { get; set; }

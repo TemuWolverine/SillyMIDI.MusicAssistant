@@ -9,9 +9,9 @@ public class Item : MediaItemBase
     [JsonPropertyName("artists")] public List<Artist>? Artists { get; set; }
     [JsonPropertyName("available")] public bool? Available { get; set; }
     [JsonPropertyName("disc_number")] public int? DiscNumber { get; set; }
-    [JsonPropertyName("duration")] public int? Duration { get; set; }
+    [JsonPropertyName("duration")] public double? Duration { get; set; }
     [JsonPropertyName("is_editable")] public bool? IsEditable { get; set; }
-    [JsonPropertyName("last_played")] public int? LastPlayed { get; set; }
+    [JsonPropertyName("last_played")] public double? LastPlayed { get; set; }
     [JsonPropertyName("owner")] public string? Owner { get; set; }
     [JsonPropertyName("position")] public object? Position { get; set; }
     [JsonPropertyName("track_number")] public int? TrackNumber { get; set; }

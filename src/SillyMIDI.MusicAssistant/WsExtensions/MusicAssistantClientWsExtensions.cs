@@ -11,7 +11,10 @@ public static partial class MusicAssistantClientWsExtensions
     {
         void d(string r)
         {
-            var y = JsonSerializer.Deserialize<T>(r, MusicAssistantClient.SerializerOptions);
+            if (MusicAssistantJsonContext.Default.GetTypeInfo(typeof(T)) is not JsonTypeInfo<T> typeInfo)
+                return;
+
+            var y = JsonSerializer.Deserialize(r, typeInfo);
             if (y != null)
                 responseHandler(y);
         }
@@ -20,7 +23,7 @@ public static partial class MusicAssistantClientWsExtensions
     }
     internal static Task<T> SendAsync<T>(MusicAssistantClientWs client, MessageBase message)
     {
-        var tcs = new TaskCompletionSource<T>();
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
             client.Send<T>(message, (Action<string>)((response) =>

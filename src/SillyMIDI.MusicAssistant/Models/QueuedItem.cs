@@ -9,7 +9,7 @@ public partial class QueuedItem
 
 {
     [JsonPropertyName("duration")]
-    public int? Duration { get; set; }
+    public double? Duration { get; set; }
 
     [JsonPropertyName("image")]
     public Image? Image { get; set; }

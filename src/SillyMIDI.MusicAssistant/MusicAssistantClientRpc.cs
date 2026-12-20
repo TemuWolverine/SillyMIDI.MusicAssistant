@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using SillyMIDI.MusicAssistant.Messages;
 
 namespace SillyMIDI.MusicAssistant;
@@ -39,9 +40,10 @@ public class MusicAssistantClientRpc(MusicAssistantClient parentClient, string b
 
         //Convert response to T 
         var responseBody = await response.Content.ReadAsStringAsync();
-        T responseProper = JsonSerializer.Deserialize<T>(responseBody);
+        if (MusicAssistantJsonContext.Default.GetTypeInfo(typeof(T)) is not JsonTypeInfo<T> typeInfo)
+            throw new NotSupportedException($"Type {typeof(T)} is not registered in {nameof(MusicAssistantJsonContext)}.");
 
-        return responseProper;
+        return JsonSerializer.Deserialize(responseBody, typeInfo);
     }
 
     public async Task Send(MessageBase message)

@@ -189,6 +189,23 @@ This is a limitation of the System.Text.Json source generator, I'm unsure that c
 [JsonSerializable(typeof(PlayerControlsResponse))]
 [JsonSerializable(typeof(SinglePlayerResponse))]
 [JsonSerializable(typeof(SoundEffectsResponse))]
+[JsonSerializable(typeof(bool))]
+[JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(double))]
+[JsonSerializable(typeof(string))]
+[JsonSerializable(typeof(JsonElement))]
+[JsonSerializable(typeof(List<JsonElement>))]
+[JsonSerializable(typeof(List<AuthToken>))]
+[JsonSerializable(typeof(List<Genre>))]
+[JsonSerializable(typeof(List<GenreOverview>))]
+[JsonSerializable(typeof(List<BackgroundTask>))]
+[JsonSerializable(typeof(List<PlayerControl>))]
+[JsonSerializable(typeof(List<ProviderManifest>))]
+[JsonSerializable(typeof(List<Radio>))]
+[JsonSerializable(typeof(List<Audiobook>))]
+[JsonSerializable(typeof(List<Podcast>))]
+[JsonSerializable(typeof(List<SoundEffect>))]
+[JsonSerializable(typeof(List<Track>))]
 public partial class MusicAssistantJsonContext : JsonSerializerContext
 {
 }
