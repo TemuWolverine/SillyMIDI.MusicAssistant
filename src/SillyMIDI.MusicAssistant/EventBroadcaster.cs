@@ -33,12 +33,21 @@ internal sealed class EventBroadcaster<T> : IObservable<T>, IDisposable
         return new Subscription(this, observer);
     }
 
-    public void OnNext(T value)
+    public void OnNext(T value) => OnNext(value, onSubscriberError: null);
+
+    public void OnNext(T value, Action<Exception>? onSubscriberError)
     {
         var snapshot = _observers;
         for (var i = 0; i < snapshot.Length; i++)
         {
-            snapshot[i].OnNext(value);
+            try
+            {
+                snapshot[i].OnNext(value);
+            }
+            catch (Exception ex)
+            {
+                onSubscriberError?.Invoke(ex);
+            }
         }
     }
 

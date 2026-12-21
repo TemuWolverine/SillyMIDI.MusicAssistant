@@ -11,6 +11,7 @@ public partial class MediaItem : Item
     [JsonPropertyName("elapsed_time")]
     [NotifyingProperty]
     public partial double ElapsedTime { get; set; }
+    [JsonIgnore]
     public double Progress
     {
         get

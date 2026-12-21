@@ -23,16 +23,16 @@ namespace SillyMIDI.MusicAssistant.Models.Auth
         public string DisplayName { get; set; } = string.Empty;
 
         [JsonPropertyName("avatar_url")]
-        public object AvatarUrl { get; set; } = string.Empty;
+        public string? AvatarUrl { get; set; }
 
         [JsonPropertyName("preferences")]
         public UserPreferences? Preferences { get; set; }
 
         [JsonPropertyName("provider_filter")]
-        public List<object> ProviderFilter { get; set; } = [];
+        public List<string> ProviderFilter { get; set; } = [];
 
         [JsonPropertyName("player_filter")]
-        public List<object> PlayerFilter { get; set; } = [];
+        public List<string> PlayerFilter { get; set; } = [];
     }
 
 

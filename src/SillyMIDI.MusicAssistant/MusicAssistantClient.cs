@@ -28,13 +28,14 @@ public class MusicAssistantClient : IMusicAssistantClient
 
     private readonly MusicAssistantClientOptions _options;
     private readonly ILoggerFactory _loggerFactory;
+    private readonly object _connectionLock = new();
     private Uri? _baseUri;
     private string? _cachedRestBase;
     private string? _cachedWsUrl;
     private string? _token;
     private MusicAssistantClientRpc? _rpcConnection;
     private MusicAssistantClientWs? _wsConnection;
-    private bool _disposed;
+    private int _disposed;
 
     /// <inheritdoc />
     public Uri? BaseUri => _baseUri;
@@ -75,7 +76,7 @@ public class MusicAssistantClient : IMusicAssistantClient
         _token = options.Token;
         if (options.BaseUri is not null)
         {
-            _baseUri = NormalizeBaseUri(options.BaseUri);
+            ApplyBaseUri(NormalizeBaseUri(options.BaseUri));
         }
     }
 
@@ -124,31 +125,53 @@ public class MusicAssistantClient : IMusicAssistantClient
     /// <inheritdoc />
     public MusicAssistantClientRpc WithRpc()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_rpcConnection is null)
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        var existing = Volatile.Read(ref _rpcConnection);
+        if (existing is not null)
         {
-            _rpcConnection = new MusicAssistantClientRpc(this, GetRpcUrlOrEmpty(), _options);
-            if (!string.IsNullOrEmpty(_token))
-            {
-                _rpcConnection.SetToken(_token);
-            }
+            return existing;
         }
-        return _rpcConnection;
+
+        lock (_connectionLock)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_rpcConnection is null)
+            {
+                var rpc = new MusicAssistantClientRpc(this, GetRpcUrlOrEmpty(), _options);
+                if (!string.IsNullOrEmpty(_token))
+                {
+                    rpc.SetToken(_token);
+                }
+                _rpcConnection = rpc;
+            }
+            return _rpcConnection;
+        }
     }
 
     /// <inheritdoc />
     public MusicAssistantClientWs WithWs()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_wsConnection is null)
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        var existing = Volatile.Read(ref _wsConnection);
+        if (existing is not null)
         {
-            _wsConnection = new MusicAssistantClientWs(this, GetWebSocketUrlOrEmpty(), _options, _loggerFactory.CreateLogger<MusicAssistantClientWs>());
-            if (!string.IsNullOrEmpty(_token))
-            {
-                _wsConnection.SetToken(_token);
-            }
+            return existing;
         }
-        return _wsConnection;
+
+        lock (_connectionLock)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_wsConnection is null)
+            {
+                var ws = new MusicAssistantClientWs(this, GetWebSocketUrlOrEmpty(), _options, _loggerFactory.CreateLogger<MusicAssistantClientWs>());
+                if (!string.IsNullOrEmpty(_token))
+                {
+                    ws.SetToken(_token);
+                }
+                _wsConnection = ws;
+            }
+            return _wsConnection;
+        }
     }
 
     /// <summary>Gets the normalized HTTP(S) RPC endpoint URL (<c>{base}/api</c>).</summary>
@@ -338,27 +361,45 @@ public class MusicAssistantClient : IMusicAssistantClient
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        _disposed = true;
-        _wsConnection?.Dispose();
-        _rpcConnection?.Dispose();
+        MusicAssistantClientWs? ws;
+        MusicAssistantClientRpc? rpc;
+        lock (_connectionLock)
+        {
+            ws = _wsConnection;
+            rpc = _rpcConnection;
+            _wsConnection = null;
+            _rpcConnection = null;
+        }
+
+        ws?.Dispose();
+        rpc?.Dispose();
         GC.SuppressFinalize(this);
     }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        _disposed = true;
-        if (_wsConnection is not null)
+        MusicAssistantClientWs? ws;
+        MusicAssistantClientRpc? rpc;
+        lock (_connectionLock)
         {
-            await _wsConnection.DisposeAsync().ConfigureAwait(false);
+            ws = _wsConnection;
+            rpc = _rpcConnection;
+            _wsConnection = null;
+            _rpcConnection = null;
         }
-        _rpcConnection?.Dispose();
+
+        if (ws is not null)
+        {
+            await ws.DisposeAsync().ConfigureAwait(false);
+        }
+        rpc?.Dispose();
         GC.SuppressFinalize(this);
     }
 }

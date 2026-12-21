@@ -18,11 +18,12 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
     internal readonly MusicAssistantClient Parent;
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
+    private sealed record CachedAuthHeader(string Token, AuthenticationHeaderValue Header);
+
     private readonly MusicAssistantClientOptions _options;
     private string _baseUrl;
     private string? _token;
-    private string? _cachedAuthToken;
-    private AuthenticationHeaderValue? _cachedAuthHeader;
+    private CachedAuthHeader? _cachedAuth;
     private bool _disposed;
 
     public MusicAssistantClientRpc(MusicAssistantClient parentClient, string baseUrl, MusicAssistantClientOptions? options = null)
@@ -101,6 +102,9 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
             var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
             ThrowForErrorResponse(response, errorBody, message.Command);
         }
+
+        // Drain body so HTTP/1.1 keep-alive connections are returned to the pool.
+        await response.Content.CopyToAsync(Stream.Null, timeoutCts.Token).ConfigureAwait(false);
     }
 
     /// <summary>Calls the REST <c>GET /info</c> endpoint.</summary>
@@ -232,14 +236,15 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         }
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return await JsonSerializer.DeserializeAsync(stream, typeInfo, cancellationToken).ConfigureAwait(false);
-        }
-        catch (JsonException) when (stream.CanSeek && stream.Length == 0)
+        using var buffered = new MemoryStream();
+        await stream.CopyToAsync(buffered, cancellationToken).ConfigureAwait(false);
+        if (buffered.Length == 0)
         {
             return default;
         }
+
+        buffered.Position = 0;
+        return await JsonSerializer.DeserializeAsync(buffered, typeInfo, cancellationToken).ConfigureAwait(false);
     }
 
     private void ApplyAuthorizationHeader(HttpRequestMessage request)
@@ -248,13 +253,14 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         if (string.IsNullOrEmpty(token))
             return;
 
-        if (!string.Equals(_cachedAuthToken, token, StringComparison.Ordinal))
+        var cached = Volatile.Read(ref _cachedAuth);
+        if (cached is null || !string.Equals(cached.Token, token, StringComparison.Ordinal))
         {
-            _cachedAuthHeader = new AuthenticationHeaderValue("Bearer", token);
-            _cachedAuthToken = token;
+            cached = new CachedAuthHeader(token, new AuthenticationHeaderValue("Bearer", token));
+            Volatile.Write(ref _cachedAuth, cached);
         }
 
-        request.Headers.Authorization = _cachedAuthHeader;
+        request.Headers.Authorization = cached.Header;
     }
 
     private void EnsureBaseUrlConfigured()

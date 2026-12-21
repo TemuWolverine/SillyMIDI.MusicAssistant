@@ -39,7 +39,7 @@ public partial class CurrentMedia
     [AlsoNotifyFor(nameof(Progress))]
     public partial double? ElapsedTime { get; set; }
 
-    [JsonPropertyName("progress")]
+    [JsonIgnore]
     public double Progress
     {
         get

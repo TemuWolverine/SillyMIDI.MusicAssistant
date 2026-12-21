@@ -14,7 +14,7 @@ public class NotifyPropertyChangedSourceGenerator : IIncrementalGenerator
 {
     private const string InpcAttrName = "SillyMIDI.MusicAssistant.Generators.Attributes.NotifyPropertyChangedAttribute";
     private const string InpcPropAttrName = "SillyMIDI.MusicAssistant.Generators.Attributes.NotifyingPropertyAttribute";
-    private const string InpcAlsoForAttrName = "SillyMIDI.MusicAssistant.Generators.Attributes.AlsoNotifyFor";
+    private const string InpcAlsoForAttrName = "SillyMIDI.MusicAssistant.Generators.Attributes.AlsoNotifyForAttribute";
     private const string PropertyChangedEventArgsFqn = "System.ComponentModel.PropertyChangedEventArgs";
 
     public void Initialize(IncrementalGeneratorInitializationContext context)

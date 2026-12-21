@@ -22,6 +22,21 @@ public interface IMusicAssistantClientWs : IAsyncDisposable, IDisposable
     /// <summary>Gets whether the current WebSocket session has authenticated successfully.</summary>
     bool IsAuthenticated { get; }
 
+    /// <summary>Raised when an initial WebSocket connection completes and authenticates.</summary>
+    event Action? Connected;
+
+    /// <summary>Raised when an active WebSocket connection drops or disconnects.</summary>
+    event Action<Exception?>? Disconnected;
+
+    /// <summary>Raised when the client begins attempting to reconnect after a connection drop.</summary>
+    event Action? Reconnecting;
+
+    /// <summary>Raised after a dropped WebSocket connection successfully reconnects and re-authenticates.</summary>
+    event Action? Reconnected;
+
+    /// <summary>Raised when re-authentication fails after a reconnect attempt.</summary>
+    event Action<Exception?>? AuthenticationFailed;
+
     /// <summary>Connects to the WebSocket server and authenticates using the configured token.</summary>
     Task<bool> ConnectAsync(CancellationToken cancellationToken = default);
 

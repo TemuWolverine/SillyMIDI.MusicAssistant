@@ -24,7 +24,7 @@ public sealed class DictSpeakerChannelListResponse : ResponseBase<Dictionary<str
 public sealed class DictstringListResponse : ResponseBase<Dictionary<string, List<string>>> { }
 public sealed class DictstringResponse : ResponseBase<Dictionary<string, string>> { }
 public sealed class DistributionItemListResponse : ResponseBase<List<DistributionItem>> { }
-public sealed class doubleResponse : ResponseBase<double> { }
+public sealed class doubleResponse : ResponseBase<double?> { }
 public sealed class DSPConfigPresetListResponse : ResponseBase<List<DSPConfigPreset>> { }
 public sealed class DSPConfigPresetResponse : ResponseBase<DSPConfigPreset> { }
 public sealed class DSPConfigResponse : ResponseBase<DSPConfig> { }
