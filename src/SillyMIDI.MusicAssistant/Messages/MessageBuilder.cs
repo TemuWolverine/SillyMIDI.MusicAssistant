@@ -13,65 +13,65 @@ public static class MessageBuilder
     public static Message Add(this Message message, string name, string? value)
     {
         if (value is not null)
-            message.SetArg(name, value, MusicAssistantJsonContext.Default.String);
+            message.SetArg(name, value);
         return message;
     }
 
     public static Message AddRequired(this Message message, string name, string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return message.SetArg(name, value, MusicAssistantJsonContext.Default.String) is Message m ? m : message;
+        return message.SetArg(name, value) is Message m ? m : message;
     }
 
     public static Message Add(this Message message, string name, bool value)
     {
-        message.SetArg(name, value, MusicAssistantJsonContext.Default.Boolean);
+        message.SetArg(name, value);
         return message;
     }
 
     public static Message Add(this Message message, string name, bool? value)
     {
         if (value.HasValue)
-            message.SetArg(name, value.Value, MusicAssistantJsonContext.Default.Boolean);
+            message.SetArg(name, value.Value);
         return message;
     }
 
     public static Message Add(this Message message, string name, int value)
     {
-        message.SetArg(name, value, MusicAssistantJsonContext.Default.Int32);
+        message.SetArg(name, value);
         return message;
     }
 
     public static Message Add(this Message message, string name, int? value)
     {
         if (value.HasValue)
-            message.SetArg(name, value.Value, MusicAssistantJsonContext.Default.Int32);
+            message.SetArg(name, value.Value);
         return message;
     }
 
     public static Message Add(this Message message, string name, long value)
     {
-        message.SetArg(name, value, MusicAssistantJsonContext.Default.Int64);
+        message.SetArg(name, value);
         return message;
     }
 
     public static Message Add(this Message message, string name, long? value)
     {
         if (value.HasValue)
-            message.SetArg(name, value.Value, MusicAssistantJsonContext.Default.Int64);
+            message.SetArg(name, value.Value);
         return message;
     }
 
     public static Message Add(this Message message, string name, double value)
     {
-        message.SetArg(name, value, MusicAssistantJsonContext.Default.Double);
+        message.SetArg(name, value);
         return message;
     }
 
     public static Message Add(this Message message, string name, double? value)
     {
         if (value.HasValue)
-            message.SetArg(name, value.Value, MusicAssistantJsonContext.Default.Double);
+            message.SetArg(name, value.Value);
         return message;
     }
 

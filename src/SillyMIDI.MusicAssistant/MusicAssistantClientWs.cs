@@ -150,14 +150,15 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             }
 
             using var connectTimeoutCts = CreateLinkedTimeoutCts(_options.ConnectTimeout, cancellationToken);
-            var socket = await OpenSocketAsync(connectTimeoutCts.Token).ConfigureAwait(false);
+            var connectToken = connectTimeoutCts?.Token ?? cancellationToken;
+            var socket = await OpenSocketAsync(connectToken).ConfigureAwait(false);
             _socket = socket;
 
             var loopCts = new CancellationTokenSource();
             _receiveLoopCts = loopCts;
             _receiveLoopTask = Task.Run(() => RunReceiveAndReconnectLoopAsync(socket, loopCts.Token));
 
-            authenticated = await AuthenticateAsync(token, connectTimeoutCts.Token).ConfigureAwait(false);
+            authenticated = await AuthenticateAsync(token, connectToken).ConfigureAwait(false);
             if (!authenticated)
             {
                 await TearDownSocketAsync().ConfigureAwait(false);
@@ -446,12 +447,13 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             try
             {
                 using var connectTimeoutCts = CreateLinkedTimeoutCts(_options.ConnectTimeout, loopCt);
-                socket = await OpenSocketAsync(connectTimeoutCts.Token).ConfigureAwait(false);
+                var connectToken = connectTimeoutCts?.Token ?? loopCt;
+                socket = await OpenSocketAsync(connectToken).ConfigureAwait(false);
 
                 var token = GetEffectiveToken();
                 if (!string.IsNullOrEmpty(token))
                 {
-                    var authenticated = await AuthenticateDirectOnSocketAsync(socket, token, buffer, connectTimeoutCts.Token).ConfigureAwait(false);
+                    var authenticated = await AuthenticateDirectOnSocketAsync(socket, token, buffer, connectToken).ConfigureAwait(false);
                     if (!authenticated)
                     {
                         var authEx = new InvalidOperationException("WebSocket re-authentication rejected by server.");
@@ -595,17 +597,18 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         }
 
         using var timeoutCts = CreateLinkedTimeoutCts(_options.ConnectTimeout, cancellationToken);
+        var effectiveToken = timeoutCts?.Token ?? cancellationToken;
 
         try
         {
-            await tempSocket.ConnectAsync(new Uri(wsUrl), timeoutCts.Token).ConfigureAwait(false);
-            await tempSocket.SendAsync(authMessage.ToUtf8Bytes(), WebSocketMessageType.Text, endOfMessage: true, timeoutCts.Token).ConfigureAwait(false);
+            await tempSocket.ConnectAsync(new Uri(wsUrl), effectiveToken).ConfigureAwait(false);
+            await tempSocket.SendAsync(authMessage.ToUtf8Bytes(), WebSocketMessageType.Text, endOfMessage: true, effectiveToken).ConfigureAwait(false);
 
             var buffer = new ArrayBufferWriter<byte>(4096);
-            while (!timeoutCts.IsCancellationRequested)
+            while (!effectiveToken.IsCancellationRequested)
             {
                 buffer.Clear();
-                var frame = await ReceiveMessageAsync(tempSocket, buffer, timeoutCts.Token).ConfigureAwait(false);
+                var frame = await ReceiveMessageAsync(tempSocket, buffer, effectiveToken).ConfigureAwait(false);
                 if (frame == FrameReadResult.Closed)
                 {
                     return new LoginResults { Success = false, Error = "Connection closed before authentication response." };
@@ -649,10 +652,11 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
 
         if (envelope.HasErrorCode)
         {
+            var errorDetails = ResolveErrorDetails(in envelope, utf8Json);
             return new LoginResults
             {
                 Success = false,
-                Error = envelope.ErrorDetails ?? $"Music Assistant command '{command}' failed (error {envelope.ErrorCode})."
+                Error = errorDetails ?? $"Music Assistant command '{command}' failed (error {envelope.ErrorCode})."
             };
         }
 
@@ -746,31 +750,34 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         }
 
         using var timeoutCts = CreateLinkedTimeoutCts(_options.DefaultRequestTimeout, cancellationToken);
-        await using var reg = timeoutCts.Token.Register(() =>
-        {
-            if (_pending.TryRemove(message.MessageId, out _))
+        var effectiveToken = timeoutCts?.Token ?? cancellationToken;
+        await using var reg = effectiveToken.CanBeCanceled
+            ? effectiveToken.Register(() =>
             {
-                if (cancellationToken.IsCancellationRequested)
+                if (_pending.TryRemove(message.MessageId, out _))
                 {
-                    tcs.TrySetCanceled(cancellationToken);
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        tcs.TrySetCanceled(cancellationToken);
+                    }
+                    else
+                    {
+                        tcs.TrySetException(new TimeoutException($"Music Assistant command '{message.Command}' timed out after {_options.DefaultRequestTimeout}."));
+                    }
                 }
-                else
-                {
-                    tcs.TrySetException(new TimeoutException($"Music Assistant command '{message.Command}' timed out after {_options.DefaultRequestTimeout}."));
-                }
-            }
-        });
+            })
+            : default;
 
         try
         {
-            await SendRawAsync(message.ToUtf8Bytes(), timeoutCts.Token).ConfigureAwait(false);
+            await SendRawAsync(message.ToUtf8Bytes(), effectiveToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _pending.TryRemove(message.MessageId, out _);
             tcs.TrySetCanceled(cancellationToken);
         }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (timeoutCts is { IsCancellationRequested: true })
         {
             _pending.TryRemove(message.MessageId, out _);
             tcs.TrySetException(new TimeoutException($"Music Assistant command '{message.Command}' timed out after {_options.DefaultRequestTimeout}."));
@@ -995,10 +1002,11 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             if (envelope.HasErrorCode)
             {
                 _pending.TryRemove(envelope.MessageId, out _);
-                var message = !string.IsNullOrWhiteSpace(envelope.ErrorDetails)
-                    ? $"Music Assistant command '{pending.Command}' failed (error {envelope.ErrorCode}): {envelope.ErrorDetails}"
+                var errorDetails = ResolveErrorDetails(in envelope, utf8Json);
+                var message = !string.IsNullOrWhiteSpace(errorDetails)
+                    ? $"Music Assistant command '{pending.Command}' failed (error {envelope.ErrorCode}): {errorDetails}"
                     : $"Music Assistant command '{pending.Command}' failed (error {envelope.ErrorCode}).";
-                pending.OnError(new MusicAssistantException(message, pending.Command, envelope.ErrorCode, envelope.ErrorDetails));
+                pending.OnError(new MusicAssistantException(message, pending.Command, envelope.ErrorCode, errorDetails));
                 return;
             }
 
@@ -1040,8 +1048,9 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         {
             var writerBuffer = new ArrayBufferWriter<byte>(Math.Max(4096, utf8Json.Length * 2));
             writerBuffer.Write(PartialPrefixStart);
-            var idBytes = JsonSerializer.SerializeToUtf8Bytes(messageId, MusicAssistantJsonContext.Default.String);
-            writerBuffer.Write(idBytes);
+            writerBuffer.Write("\""u8);
+            writerBuffer.Write(JsonEncodedText.Encode(messageId).EncodedUtf8Bytes);
+            writerBuffer.Write("\""u8);
             writerBuffer.Write(PartialPrefixEnd);
             pending.PartialBuffer = writerBuffer;
         }
@@ -1144,6 +1153,8 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         public bool HasErrorCode;
         public int? ErrorCode;
         public string? ErrorDetails;
+        public int DetailsStart;
+        public int DetailsLength;
         public bool IsPartial;
         public string? EventName;
         public string? ObjectId;
@@ -1209,7 +1220,8 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
                     var start = (int)reader.TokenStartIndex;
                     reader.Skip();
                     var end = (int)reader.BytesConsumed;
-                    info.ErrorDetails = Encoding.UTF8.GetString(utf8Json.Slice(start, end - start));
+                    info.DetailsStart = start;
+                    info.DetailsLength = end - start;
                 }
             }
             else if (reader.ValueTextEquals("partial"u8))
@@ -1268,12 +1280,23 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         return info;
     }
 
-    private static CancellationTokenSource CreateLinkedTimeoutCts(TimeSpan timeout, CancellationToken cancellationToken)
+    private static string? ResolveErrorDetails(in EnvelopeInfo envelope, ReadOnlySpan<byte> utf8Json)
+    {
+        if (envelope.ErrorDetails is not null)
+            return envelope.ErrorDetails;
+
+        if (envelope.DetailsLength > 0)
+            return Encoding.UTF8.GetString(utf8Json.Slice(envelope.DetailsStart, envelope.DetailsLength));
+
+        return null;
+    }
+
+    private static CancellationTokenSource? CreateLinkedTimeoutCts(TimeSpan timeout, CancellationToken cancellationToken)
     {
         var hasTimeout = timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan;
         if (!cancellationToken.CanBeCanceled)
         {
-            return hasTimeout ? new CancellationTokenSource(timeout) : new CancellationTokenSource();
+            return hasTimeout ? new CancellationTokenSource(timeout) : null;
         }
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -1286,9 +1309,9 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
 
     private void FailAllPending(Exception exception)
     {
-        foreach (var key in _pending.Keys.ToArray())
+        foreach (var kv in _pending)
         {
-            if (_pending.TryRemove(key, out var pending))
+            if (_pending.TryRemove(kv.Key, out var pending))
             {
                 pending.OnError(exception);
             }

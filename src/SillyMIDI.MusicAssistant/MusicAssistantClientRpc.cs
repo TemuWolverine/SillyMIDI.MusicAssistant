@@ -70,15 +70,16 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         ApplyAuthorizationHeader(request);
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        var effectiveToken = timeoutCts?.Token ?? cancellationToken;
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            var errorBody = await response.Content.ReadAsStringAsync(effectiveToken).ConfigureAwait(false);
             ThrowForErrorResponse(response, errorBody, message.Command);
         }
 
-        return await DeserializeResponseAsync(response, typeInfo, timeoutCts.Token).ConfigureAwait(false);
+        return await DeserializeResponseAsync(response, typeInfo, effectiveToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -95,16 +96,17 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         ApplyAuthorizationHeader(request);
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        var effectiveToken = timeoutCts?.Token ?? cancellationToken;
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            var errorBody = await response.Content.ReadAsStringAsync(effectiveToken).ConfigureAwait(false);
             ThrowForErrorResponse(response, errorBody, message.Command);
         }
 
         // Drain body so HTTP/1.1 keep-alive connections are returned to the pool.
-        await response.Content.CopyToAsync(Stream.Null, timeoutCts.Token).ConfigureAwait(false);
+        await response.Content.CopyToAsync(Stream.Null, effectiveToken).ConfigureAwait(false);
     }
 
     /// <summary>Calls the REST <c>GET /info</c> endpoint.</summary>
@@ -116,14 +118,15 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         ApplyAuthorizationHeader(request);
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        var effectiveToken = timeoutCts?.Token ?? cancellationToken;
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            var errorBody = await response.Content.ReadAsStringAsync(effectiveToken).ConfigureAwait(false);
             ThrowForErrorResponse(response, errorBody, "GET /info");
         }
 
-        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.ServerInfo, timeoutCts.Token).ConfigureAwait(false);
+        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.ServerInfo, effectiveToken).ConfigureAwait(false);
     }
 
     /// <summary>Calls the REST <c>GET /auth/providers</c> endpoint.</summary>
@@ -134,14 +137,15 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        var effectiveToken = timeoutCts?.Token ?? cancellationToken;
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            var errorBody = await response.Content.ReadAsStringAsync(effectiveToken).ConfigureAwait(false);
             ThrowForErrorResponse(response, errorBody, "GET /auth/providers");
         }
 
-        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.JsonElement, timeoutCts.Token).ConfigureAwait(false);
+        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.JsonElement, effectiveToken).ConfigureAwait(false);
     }
 
     /// <summary>Calls the REST <c>POST /auth/login</c> endpoint to authenticate with username and password.</summary>
@@ -172,14 +176,15 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         };
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        var effectiveToken = timeoutCts?.Token ?? cancellationToken;
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            var errorBody = await response.Content.ReadAsStringAsync(effectiveToken).ConfigureAwait(false);
             ThrowForErrorResponse(response, errorBody, "POST /auth/login");
         }
 
-        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.RestAuthResponse, timeoutCts.Token).ConfigureAwait(false);
+        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.RestAuthResponse, effectiveToken).ConfigureAwait(false);
     }
 
     /// <summary>Calls the REST <c>POST /setup</c> endpoint for initial server onboarding (when no users exist).</summary>
@@ -207,14 +212,15 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         };
 
         using var timeoutCts = CreateLinkedTimeoutCts(cancellationToken);
-        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        var effectiveToken = timeoutCts?.Token ?? cancellationToken;
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            var errorBody = await response.Content.ReadAsStringAsync(effectiveToken).ConfigureAwait(false);
             ThrowForErrorResponse(response, errorBody, "POST /setup");
         }
 
-        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.RestAuthResponse, timeoutCts.Token).ConfigureAwait(false);
+        return await DeserializeResponseAsync(response, MusicAssistantJsonContext.Default.RestAuthResponse, effectiveToken).ConfigureAwait(false);
     }
 
     private static ByteArrayContent CreateJsonContent(byte[] utf8Bytes)
@@ -271,12 +277,12 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         }
     }
 
-    private CancellationTokenSource CreateLinkedTimeoutCts(CancellationToken cancellationToken)
+    private CancellationTokenSource? CreateLinkedTimeoutCts(CancellationToken cancellationToken)
     {
         var hasTimeout = _options.DefaultRequestTimeout > TimeSpan.Zero && _options.DefaultRequestTimeout != Timeout.InfiniteTimeSpan;
         if (!cancellationToken.CanBeCanceled)
         {
-            return hasTimeout ? new CancellationTokenSource(_options.DefaultRequestTimeout) : new CancellationTokenSource();
+            return hasTimeout ? new CancellationTokenSource(_options.DefaultRequestTimeout) : null;
         }
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

@@ -30,11 +30,11 @@ internal sealed class HighLowPassSlopeJsonConverter : JsonConverter<HighLowPassS
         }
         if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var num))
         {
-            return num.ToString(System.Globalization.CultureInfo.InvariantCulture) switch
+            return num switch
             {
-                "12" => HighLowPassSlope.Db12,
-                "24" => HighLowPassSlope.Db24,
-                "48" => HighLowPassSlope.Db48,
+                12 => HighLowPassSlope.Db12,
+                24 => HighLowPassSlope.Db24,
+                48 => HighLowPassSlope.Db48,
                 _ => HighLowPassSlope.Unknown
             };
         }
