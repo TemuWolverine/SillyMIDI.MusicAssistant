@@ -67,36 +67,6 @@ internal sealed class ScopeJsonConverter : JsonConverter<Scope>
                 _ => Scope.Unknown
             };
         }
-        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var num))
-        {
-            return num.ToString(System.Globalization.CultureInfo.InvariantCulture) switch
-            {
-                "*" => Scope.All,
-                "library.read" => Scope.LibraryRead,
-                "library.write" => Scope.LibraryWrite,
-                "library.manage" => Scope.LibraryManage,
-                "players.read" => Scope.PlayersRead,
-                "players.control" => Scope.PlayersControl,
-                "queues.read" => Scope.QueuesRead,
-                "queues.control" => Scope.QueuesControl,
-                "providers.read" => Scope.ProvidersRead,
-                "config.players.read" => Scope.ConfigPlayersRead,
-                "config.players.write" => Scope.ConfigPlayersWrite,
-                "config.providers.read" => Scope.ConfigProvidersRead,
-                "config.providers.write" => Scope.ConfigProvidersWrite,
-                "config.providers.own" => Scope.ConfigProvidersOwn,
-                "config.core.read" => Scope.ConfigCoreRead,
-                "config.core.write" => Scope.ConfigCoreWrite,
-                "users.read" => Scope.UsersRead,
-                "users.manage" => Scope.UsersManage,
-                "users.impersonate" => Scope.UsersImpersonate,
-                "users.invite" => Scope.UsersInvite,
-                "system.read" => Scope.SystemRead,
-                "system.manage" => Scope.SystemManage,
-                "unknown" => Scope.Unknown,
-                _ => Scope.Unknown
-            };
-        }
         return Scope.Unknown;
     }
 

@@ -6,7 +6,7 @@ using SillyMIDI.MusicAssistant.Models.Enums;
 namespace SillyMIDI.MusicAssistant.Models;
 
 [NotifyPropertyChanged]
-public partial class Player : IResult
+public partial class Player
 {
     [JsonPropertyName("active_group")] public string? ActiveGroup { get; set; }
     [JsonPropertyName("active_output_protocol")] public string? ActiveOutputProtocol { get; set; }

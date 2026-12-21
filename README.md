@@ -2,7 +2,7 @@
 # SillyMIDI.MusicAssistant
 > Disclaimer: This is an unofficial project and is not affiliated with, endorsed by, or associated with the Music Assistant project.
 
-A .NET8/10 client library for accesseing Music Assistant's API  
+A .NET8/10 client library for accessing Music Assistant's API  
 [![release-please](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/actions/workflows/releaseplease.yml/badge.svg)](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/actions/workflows/releaseplease.yml)
 
 This library does not contain a Sendspin client for playback, for that I recommend [Sendspin.SDK](https://github.com/chrisuthe/windowsSpin/wiki).
@@ -45,16 +45,16 @@ The url can also be set with `client.SetUrl("10.0.1.20:8095");`
 
 Calls to each API are structured the same
 `client.WithRpc()` or `client.WithWs()` followed by the method you want to call.
-ie, `client.WithRpc().GetAuthMe();` or `client.WithWs().GetAuthMe()`.
+ie, `client.WithRpc().AuthMeAsync()` or `client.WithWs().AuthMeAsync()`.
 
-Note, because the two APIs from Music Assistant return different results - the web socket results are in a wrapper - each SillyMIDI.Music Assistant call will return different objects
+Note, because the two APIs from Music Assistant return different results - the web socket results are in a wrapper - each SillyMIDI.MusicAssistant call will return different objects
 
 ### Get Auth
 
 ```csharp
-AuthUser result = await client.WithRpc().GetAuthToken(username, password);
-or
-LoginResults result2 = await client.WithWs().GetAuthToken(username, password);
+RestAuthResponse? result = await client.WithRpc().LoginRestAsync(username, password);
+// or
+LoginResults result2 = await client.WithWs().GetAuthTokenAsync(username, password);
 ```
 
 Then set the token (or skip straight to the token if you have one saved)
@@ -99,4 +99,4 @@ public async Task OnEvents(BaseEventResponse e)
 }
 
 ```
-See the Media Assistant API docs for the full list of events.
+See the Music Assistant API docs for the full list of events.

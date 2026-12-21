@@ -426,7 +426,6 @@ namespace SillyMIDI.MusicAssistant;
 [JsonSerializable(typeof(StringResponse))]
 [JsonSerializable(typeof(TaskSchedule))]
 [JsonSerializable(typeof(TaskScheduleType))]
-[JsonSerializable(typeof(TempResponse))]
 [JsonSerializable(typeof(TimeSeriesPoint))]
 [JsonSerializable(typeof(TimeSeriesPointListResponse))]
 [JsonSerializable(typeof(ToneControlFilter))]

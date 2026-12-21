@@ -27,7 +27,7 @@
     "resource": [
       {
         "files": [
-          "assetsc/**"
+          "assets/**"
         ]
       }
     ],
@@ -39,7 +39,7 @@
     "globalMetadata": {
       "_appName": "SillyMIDI.MusicAssistant",
       "_appTitle": "SillyMIDI.MusicAssistant",
-      "_appLogoPath": "assets/logo-64.png",
+      "_appLogoPath": "assets/logo.png",
       "_enableSearch": true,
       "pdf": false
     }

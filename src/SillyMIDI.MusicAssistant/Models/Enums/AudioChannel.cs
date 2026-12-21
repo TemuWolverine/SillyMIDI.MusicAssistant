@@ -28,16 +28,6 @@ internal sealed class AudioChannelJsonConverter : JsonConverter<AudioChannel>
                 _ => AudioChannel.Unknown
             };
         }
-        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var num))
-        {
-            return num.ToString(System.Globalization.CultureInfo.InvariantCulture) switch
-            {
-                "ALL" => AudioChannel.ALL,
-                "FL" => AudioChannel.FL,
-                "FR" => AudioChannel.FR,
-                _ => AudioChannel.Unknown
-            };
-        }
         return AudioChannel.Unknown;
     }
 

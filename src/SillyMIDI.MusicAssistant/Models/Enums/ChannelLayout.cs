@@ -43,24 +43,6 @@ internal sealed class ChannelLayoutJsonConverter : JsonConverter<ChannelLayout>
                 _ => ChannelLayout.Unknown
             };
         }
-        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var num))
-        {
-            return num.ToString(System.Globalization.CultureInfo.InvariantCulture) switch
-            {
-                "stereo" => ChannelLayout.Stereo,
-                "1.1" => ChannelLayout.Layout1_1,
-                "2.1" => ChannelLayout.Layout2_1,
-                "3.0" => ChannelLayout.Layout3_0,
-                "3.1" => ChannelLayout.Layout3_1,
-                "4.0" => ChannelLayout.Layout4_0,
-                "4.1" => ChannelLayout.Layout4_1,
-                "5.0" => ChannelLayout.Layout5_0,
-                "5.1" => ChannelLayout.Layout5_1,
-                "7.1" => ChannelLayout.Layout7_1,
-                "unknown" => ChannelLayout.Unknown,
-                _ => ChannelLayout.Unknown
-            };
-        }
         return ChannelLayout.Unknown;
     }
 

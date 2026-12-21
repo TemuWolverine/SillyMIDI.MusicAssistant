@@ -18,13 +18,13 @@
 		<PackageProjectUrl>https://github.com/temuwolverine/SillyMIDI.MusicAssistant</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/temuwolverine/SillyMIDI.MusicAssistant</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
-		<Company>tmuWolverine</Company>
+		<Company>TemuWolverine</Company>
 		<Authors>SillyMIDI Contributors</Authors>
 		<Description>Music Assistant Client Library, providing both a websocket and RPC interface</Description>
 		<PackageIcon>logo.png</PackageIcon>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<PackageLicenseFile>LICENSE</PackageLicenseFile>
-		<PackageReleaseNotes>$([System.IO.File]::ReadAllText("$(MSBuildProjectDirectory)..\..\..\CHANGELOG.md"))</PackageReleaseNotes>
+		<PackageReleaseNotes>$([System.IO.File]::ReadAllText("$(MSBuildProjectDirectory)\..\..\CHANGELOG.md"))</PackageReleaseNotes>
 		<IncludeSymbols>True</IncludeSymbols>
 		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
 		<TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);CopyProjectReferencesToPackage</TargetsForTfmSpecificBuildOutput>
@@ -57,10 +57,12 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="SillyMIDI.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<ProjectReference Include="..\SillyMIDI.MusicAssistant.Generators.Attributes\SillyMIDI.MusicAssistant.Generators.Attributes.csproj">
 			<ReferenceOutputAssembly>true</ReferenceOutputAssembly>
-			<IncludeAssets>SillyMIDI.MusicAssistant.Generators.Attributes.dll</IncludeAssets>
-
 		</ProjectReference>
 		<ProjectReference Include="..\SillyMIDI.MusicAssistant.Generators\SillyMIDI.MusicAssistant.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
 	</ItemGroup>
