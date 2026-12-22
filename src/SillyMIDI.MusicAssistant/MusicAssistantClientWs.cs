@@ -697,14 +697,9 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         ArgumentNullException.ThrowIfNull(message);
 
         return SendCoreAsync(message, utf8Json =>
-        {
-            var result = JsonSerializer.Deserialize(utf8Json, typeInfo);
-            if (result is null)
-            {
-                throw new MusicAssistantException($"Failed to deserialize response for command '{message.Command}' as {typeof(T).Name}.", message.Command);
-            }
-            return result;
-        }, cancellationToken);
+            JsonSerializer.Deserialize(utf8Json, typeInfo)
+            ?? throw new MusicAssistantException($"Failed to deserialize response for command '{message.Command}' as {typeof(T).Name}.", message.Command),
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -1342,10 +1337,27 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         _receiveLoopTask = null;
         if (loopTask is not null)
         {
-            try { loopTask.Wait(250); } catch { }
+            // Dispose loop CTS and semaphores only after the receive loop exits, without blocking the caller thread.
+            _ = loopTask.ContinueWith(
+                static (_, state) =>
+                {
+                    var (cts, connectSem, sendSem) = ((CancellationTokenSource?, SemaphoreSlim, SemaphoreSlim))state!;
+                    cts?.Dispose();
+                    connectSem.Dispose();
+                    sendSem.Dispose();
+                },
+                (loopCts, _connectSemaphore, _sendSemaphore),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+        else
+        {
+            loopCts?.Dispose();
+            _connectSemaphore.Dispose();
+            _sendSemaphore.Dispose();
         }
 
-        loopCts?.Dispose();
         _events.Dispose();
         GC.SuppressFinalize(this);
     }
@@ -1357,6 +1369,8 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             return;
 
         await DisconnectAsync().ConfigureAwait(false);
+        _connectSemaphore.Dispose();
+        _sendSemaphore.Dispose();
         _events.Dispose();
         GC.SuppressFinalize(this);
     }

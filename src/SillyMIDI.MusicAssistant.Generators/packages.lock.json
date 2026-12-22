@@ -117,6 +117,7 @@
       "sillymidi.musicassistant.generators.attributes": {
         "type": "Project"
       }
-    }
+    },
+    ".NETStandard,Version=v2.0/win-x64": {}
   }
 }
