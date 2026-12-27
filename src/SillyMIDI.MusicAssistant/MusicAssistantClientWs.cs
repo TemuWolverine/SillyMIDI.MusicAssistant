@@ -129,6 +129,9 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         var authenticated = false;
         try
         {
+            if (Volatile.Read(ref _disposed) != 0)
+                return false;
+
             if (IsConnected && _isAuthenticated)
                 return true;
 
@@ -152,15 +155,28 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             using var connectTimeoutCts = CreateLinkedTimeoutCts(_options.ConnectTimeout, cancellationToken);
             var connectToken = connectTimeoutCts?.Token ?? cancellationToken;
             var socket = await OpenSocketAsync(connectToken).ConfigureAwait(false);
-            _socket = socket;
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                socket.Dispose();
+                return false;
+            }
 
             var loopCts = new CancellationTokenSource();
-            _receiveLoopCts = loopCts;
-            _receiveLoopTask = Task.Run(() => RunReceiveAndReconnectLoopAsync(socket, loopCts.Token));
+            Volatile.Write(ref _socket, socket);
+            Volatile.Write(ref _receiveLoopCts, loopCts);
+            Volatile.Write(ref _receiveLoopTask, Task.Run(() => RunReceiveAndReconnectLoopAsync(socket, loopCts.Token)));
+
+            // Re-check after publishing so Dispose() and ConnectAsync() cannot both miss each other.
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                await TearDownSocketAsync().ConfigureAwait(false);
+                return false;
+            }
 
             authenticated = await AuthenticateAsync(token, connectToken).ConfigureAwait(false);
-            if (!authenticated)
+            if (!authenticated || Volatile.Read(ref _disposed) != 0)
             {
+                authenticated = false;
                 await TearDownSocketAsync().ConfigureAwait(false);
             }
         }
@@ -236,10 +252,8 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
 
     private async Task TearDownSocketAsync()
     {
-        var loopCts = _receiveLoopCts;
-        _receiveLoopCts = null;
-        var loopTask = _receiveLoopTask;
-        _receiveLoopTask = null;
+        var loopCts = Interlocked.Exchange(ref _receiveLoopCts, null);
+        var loopTask = Interlocked.Exchange(ref _receiveLoopTask, null);
         var socket = Interlocked.Exchange(ref _socket, null);
 
         if (loopCts is not null)
@@ -373,14 +387,14 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             }
             currentSocket.Dispose();
 
-            SafeInvoke(() => Disconnected?.Invoke(disconnectException));
+            DispatchLifecycleEvent(() => Disconnected?.Invoke(disconnectException));
 
             if (!_options.EnableAutoReconnect)
             {
                 break;
             }
 
-            SafeInvoke(() => Reconnecting?.Invoke());
+            DispatchLifecycleEvent(() => Reconnecting?.Invoke());
 
             var reconnectedSocket = await TryReconnectAndAuthenticateAsync(initialDelay, reconnectDelay, buffer, loopCt).ConfigureAwait(false);
             if (reconnectedSocket is null)
@@ -419,7 +433,7 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             }
 
             reconnectDelay = initialDelay;
-            SafeInvoke(() => Reconnected?.Invoke());
+            DispatchLifecycleEvent(() => Reconnected?.Invoke());
         }
     }
 
@@ -460,7 +474,7 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
                         _logger.LogWarning("{Message}", authEx.Message);
                         socket.Dispose();
                         socket = null;
-                        SafeInvoke(() => AuthenticationFailed?.Invoke(authEx));
+                        DispatchLifecycleEvent(() => AuthenticationFailed?.Invoke(authEx));
                         delay = NextBackoffDelay(delay);
                         continue;
                     }
@@ -1007,7 +1021,12 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
 
             if (envelope.IsPartial)
             {
-                AppendPartialResult(pending, envelope.MessageId, utf8Json, envelope.ResultArrayStart, envelope.ResultArrayEnd);
+                if (!AppendPartialResult(pending, envelope.MessageId, utf8Json, envelope.ResultArrayStart, envelope.ResultArrayEnd))
+                {
+                    _pending.TryRemove(envelope.MessageId, out _);
+                    pending.PartialBuffer = null;
+                    pending.OnError(new InvalidDataException($"Accumulated partial WebSocket response exceeded limit of {MaxIncomingMessageBytes} bytes."));
+                }
                 return;
             }
 
@@ -1015,7 +1034,12 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
 
             if (pending.PartialBuffer is not null)
             {
-                AppendPartialResult(pending, envelope.MessageId, utf8Json, envelope.ResultArrayStart, envelope.ResultArrayEnd);
+                if (!AppendPartialResult(pending, envelope.MessageId, utf8Json, envelope.ResultArrayStart, envelope.ResultArrayEnd))
+                {
+                    pending.PartialBuffer = null;
+                    pending.OnError(new InvalidDataException($"Accumulated partial WebSocket response exceeded limit of {MaxIncomingMessageBytes} bytes."));
+                    return;
+                }
                 pending.PartialBuffer.Write(PartialSuffix);
                 pending.OnComplete(pending.PartialBuffer.WrittenSpan);
                 return;
@@ -1032,7 +1056,7 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         }
     }
 
-    private static void AppendPartialResult(
+    private static bool AppendPartialResult(
         PendingRequest pending,
         string messageId,
         ReadOnlySpan<byte> utf8Json,
@@ -1051,11 +1075,16 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         }
 
         if (arrayStart < 0 || arrayEnd <= arrayStart + 1)
-            return;
+            return true;
 
         var interior = utf8Json.Slice(arrayStart + 1, arrayEnd - arrayStart - 2).Trim(" \t\r\n"u8);
         if (interior.IsEmpty)
-            return;
+            return true;
+
+        var separatorBytes = pending.HasPartialElements ? 1 : 0;
+        var remainingCapacity = MaxIncomingMessageBytes - separatorBytes - PartialSuffix.Length - pending.PartialBuffer.WrittenCount;
+        if (interior.Length > remainingCapacity)
+            return false;
 
         if (pending.HasPartialElements)
         {
@@ -1063,6 +1092,7 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         }
         pending.PartialBuffer.Write(interior);
         pending.HasPartialElements = true;
+        return true;
     }
 
     private void DispatchEvent(ReadOnlySpan<byte> utf8Json, string eventName, string? objectId, float? queueTimeData)
@@ -1114,6 +1144,15 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
     private void PublishEvent(BaseEventResponse ev)
     {
         _events.OnNext(ev, ex => _logger.LogError(ex, "Unhandled exception in WebSocket event subscriber."));
+    }
+
+    /// <summary>
+    /// Dispatches lifecycle callbacks off the receive/reconnect loop thread so re-entrant
+    /// DisconnectAsync/DisposeAsync calls or slow handlers cannot deadlock or stall frame reads.
+    /// </summary>
+    private void DispatchLifecycleEvent(Action callback)
+    {
+        _ = Task.Run(() => SafeInvoke(callback));
     }
 
     private void SafeInvoke(Action callback)
@@ -1325,28 +1364,22 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         _isAuthenticated = false;
         FailAllPending(new ObjectDisposedException(nameof(MusicAssistantClientWs)));
 
-        var loopCts = _receiveLoopCts;
-        _receiveLoopCts = null;
+        var loopCts = Interlocked.Exchange(ref _receiveLoopCts, null);
         try { loopCts?.Cancel(); } catch { }
 
         var socket = Interlocked.Exchange(ref _socket, null);
         try { socket?.Abort(); } catch { }
         socket?.Dispose();
 
-        var loopTask = _receiveLoopTask;
-        _receiveLoopTask = null;
+        var loopTask = Interlocked.Exchange(ref _receiveLoopTask, null);
         if (loopTask is not null)
         {
-            // Dispose loop CTS and semaphores only after the receive loop exits, without blocking the caller thread.
+            // Dispose loop CTS only after the receive loop exits, without blocking the caller thread.
+            // _connectSemaphore and _sendSemaphore never touch AvailableWaitHandle, so leaving them
+            // undisposed avoids ObjectDisposedException if ConnectAsync/SendRawAsync is still unwinding.
             _ = loopTask.ContinueWith(
-                static (_, state) =>
-                {
-                    var (cts, connectSem, sendSem) = ((CancellationTokenSource?, SemaphoreSlim, SemaphoreSlim))state!;
-                    cts?.Dispose();
-                    connectSem.Dispose();
-                    sendSem.Dispose();
-                },
-                (loopCts, _connectSemaphore, _sendSemaphore),
+                static (_, state) => ((CancellationTokenSource?)state)?.Dispose(),
+                loopCts,
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
@@ -1354,8 +1387,6 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
         else
         {
             loopCts?.Dispose();
-            _connectSemaphore.Dispose();
-            _sendSemaphore.Dispose();
         }
 
         _events.Dispose();
@@ -1369,8 +1400,6 @@ public class MusicAssistantClientWs : IMusicAssistantClientWs
             return;
 
         await DisconnectAsync().ConfigureAwait(false);
-        _connectSemaphore.Dispose();
-        _sendSemaphore.Dispose();
         _events.Dispose();
         GC.SuppressFinalize(this);
     }
