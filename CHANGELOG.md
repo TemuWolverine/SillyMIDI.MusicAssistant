@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.0.1](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/compare/v6.0.0...v6.0.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **ws:** harden connect/dispose races, partial chunk limit, and lifecycle dispatch ([5fc266c](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/5fc266ca00cec71c9c475ac66d3f6b5f91c753b9))
+
 ## [6.0.0](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/compare/v5.0.0...v6.0.0) (2026-12-27)
 
 
