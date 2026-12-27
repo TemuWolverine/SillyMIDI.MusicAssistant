@@ -1,5 +1,30 @@
 # Changelog
 
+## [6.0.0](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/compare/v5.0.0...v6.0.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* complete api coverage, increased auto-generated RPC calls
+
+### Features
+
+* complete api coverage, increased auto-generated RPC calls ([b8f9493](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/b8f9493ae15f35cc1d6bdfd0d8d5bc158a8323bc))
+
+
+### Bug Fixes
+
+* added some missing types ([0dba77f](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/0dba77f06785411e32c6d3ea7a2cab67356081b0))
+* API signature cahnges for models from Int? -&gt; Double?  as versions have changed. ([d10415a](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/d10415aa47ee966093df457e5536aa3d22998e31))
+* harden WebSocket reconnect, auth parsing, RPC draining, and model serialization ([ed39b17](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/ed39b171ce3b87f0ee90afc27ebc4dbdc9194ca1))
+* missed duration on track ([614628c](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/614628c6c7832018998b85f0329f4e1161b2f7f9))
+* remove blocking Dispose wait, dispose semaphores, and suppress net8.0 TFM warnings ([ac2dc28](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/ac2dc288a2751f0122fcaf7abd954c7c843c0b05))
+
+
+### Performance Improvements
+
+* optimize message serialization, transport hot paths, and incremental codegen ([6b4c214](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/6b4c214f4cf28b8b6c4b8712c76481fb3cf2e2fb))
+
 ## [5.0.0](https://github.com/TemuWolverine/WateryTart.MusicAssistant/compare/v4.3.0...v5.0.0) (2026-09-15)
 
 
