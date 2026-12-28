@@ -21,5 +21,11 @@ public class Track : MediaItemBase
 
     [JsonPropertyName("track_number")]
     public int TrackNumber { get; set; }
+
+    [JsonPropertyName("audio_metadata")]
+    public AudioMetadata? AudioMetadata { get; set; }
+
+    [JsonPropertyName("disc_subtitle")]
+    public string? DiscSubtitle { get; set; }
 }
 

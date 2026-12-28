@@ -33,5 +33,11 @@ public class AudioSource : MediaItemBase
 
     [JsonPropertyName("account_id")]
     public string? AccountId { get; set; }
+
+    [JsonPropertyName("allow_audio_analysis")]
+    public bool AllowAudioAnalysis { get; set; }
+
+    [JsonPropertyName("owner_player_id")]
+    public string? OwnerPlayerId { get; set; }
 }
 

@@ -12,5 +12,8 @@ public class Radio : MediaItemBase
 
     [JsonPropertyName("is_dynamic")]
     public bool IsDynamic { get; set; }
+
+    [JsonPropertyName("is_endless")]
+    public bool IsEndless { get; set; } = true;
 }
 

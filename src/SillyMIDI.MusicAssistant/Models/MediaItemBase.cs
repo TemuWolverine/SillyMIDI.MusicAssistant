@@ -24,5 +24,6 @@ public abstract partial class MediaItemBase
     [JsonPropertyName("year")] public int? Year { get; set; }
     [JsonPropertyName("image")] public Image? Image { get; set; }
     [JsonPropertyName("date_added")] public string? DateAdded { get; set; }
+    [JsonPropertyName("position")] public int? Position { get; set; }
     [JsonPropertyName("extra_attributes")] public Dictionary<string, JsonElement>? ExtraAttributes { get; set; }
 }

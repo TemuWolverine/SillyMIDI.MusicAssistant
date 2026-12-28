@@ -22,4 +22,5 @@ public class Streamdetails
 
     // public Dsp dsp { get; set; }
     [JsonPropertyName("stream_title")] public JsonElement? StreamTitle { get; set; }
+    [JsonPropertyName("audio_processing")] public AudioProcessingChain? AudioProcessing { get; set; }
 }

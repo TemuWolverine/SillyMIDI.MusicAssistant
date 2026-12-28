@@ -16,5 +16,14 @@ public class PodcastEpisode : MediaItemBase
 
     [JsonPropertyName("resume_position_ms")]
     public double? ResumePositionMs { get; set; }
+
+    [JsonPropertyName("episode_number")]
+    public int? EpisodeNumber { get; set; }
+
+    [JsonPropertyName("season")]
+    public int? Season { get; set; }
+
+    [JsonPropertyName("resume_position_timestamp")]
+    public DateTimeOffset? ResumePositionTimestamp { get; set; }
 }
 

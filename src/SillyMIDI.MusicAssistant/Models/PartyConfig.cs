@@ -66,5 +66,8 @@ public class PartyConfig
 
     [JsonPropertyName("mode")]
     public string? Mode { get; set; }
+
+    [JsonPropertyName("skip_votes_required")]
+    public int SkipVotesRequired { get; set; }
 }
 

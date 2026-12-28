@@ -19,4 +19,7 @@ public class Playlist : MediaItemBase
 
     [JsonPropertyName("access")]
     public PlaylistAccess? Access { get; set; }
+
+    [JsonPropertyName("translation_params")]
+    public List<string>? TranslationParams { get; set; }
 }

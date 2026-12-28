@@ -1,4 +1,5 @@
 ﻿using System.Text.Json.Serialization;
+using SillyMIDI.MusicAssistant.Models.Enums;
 
 namespace SillyMIDI.MusicAssistant.Models;
 
@@ -57,4 +58,34 @@ public class ProviderManifest
 
     [JsonPropertyName("credits")]
     public List<string>? Credits { get; set; }
+
+    [JsonPropertyName("tier")]
+    public ProviderTier Tier { get; set; } = ProviderTier.Community;
+
+    [JsonPropertyName("support_url")]
+    public string? SupportUrl { get; set; }
+
+    [JsonPropertyName("icon_images")]
+    public List<ProviderIconVariant>? IconImages { get; set; }
+
+    [JsonPropertyName("upnp_discovery")]
+    public List<string>? UpnpDiscovery { get; set; }
+
+    [JsonPropertyName("has_setup_flow")]
+    public bool HasSetupFlow { get; set; }
+
+    [JsonPropertyName("self_service")]
+    public bool SelfService { get; set; } = true;
+
+    [JsonPropertyName("menu_actions")]
+    public List<ProviderMenuAction>? MenuActions { get; set; }
+
+    [JsonPropertyName("mcp_tools")]
+    public List<ProviderMCPTool>? McpTools { get; set; }
+
+    [JsonPropertyName("page")]
+    public ProviderPage? Page { get; set; }
+
+    [JsonPropertyName("provides")]
+    public List<ProviderOffering>? Provides { get; set; }
 }

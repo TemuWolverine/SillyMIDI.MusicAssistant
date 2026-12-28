@@ -16,5 +16,6 @@ public enum ImageType
     Logo,
     Banner,
     cutout,
+    Back,
     Other
 }

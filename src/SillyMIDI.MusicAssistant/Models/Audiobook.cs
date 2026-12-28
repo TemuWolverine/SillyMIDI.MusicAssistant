@@ -21,5 +21,8 @@ public class Audiobook : MediaItemBase
 
     [JsonPropertyName("resume_position_ms")]
     public double? ResumePositionMs { get; set; }
+
+    [JsonPropertyName("resume_position_timestamp")]
+    public DateTimeOffset? ResumePositionTimestamp { get; set; }
 }
 

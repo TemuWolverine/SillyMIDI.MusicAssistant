@@ -33,6 +33,9 @@ namespace SillyMIDI.MusicAssistant.Models.Auth
 
         [JsonPropertyName("player_filter")]
         public List<string> PlayerFilter { get; set; } = [];
+
+        [JsonPropertyName("allow_explicit")]
+        public bool AllowExplicit { get; set; } = true;
     }
 
 
