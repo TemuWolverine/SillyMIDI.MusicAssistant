@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.1.0](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/compare/v6.0.1...v6.1.0) (2026-12-31)
+
+
+### Features
+
+* **models:** sync enum and model properties with Music Assistant API v2.11.3 ([0a4bd23](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/0a4bd23cb53ec2fe169f014dc52366ba53b3bf4c))
+
+
+### Bug Fixes
+
+* harden RPC/WS transport, lifecycle ordering, and source generators ([7e3ce32](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/commit/7e3ce32264af36e25b7d4152ec7a9e6cee0ede1b))
+
 ## [6.0.1](https://github.com/TemuWolverine/SillyMIDI.MusicAssistant/compare/v6.0.0...v6.0.1) (2026-12-27)
 
 
