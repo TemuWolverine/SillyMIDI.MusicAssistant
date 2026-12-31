@@ -1,4 +1,5 @@
-﻿using System.Net;
+﻿using System.Buffers;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -13,6 +14,8 @@ namespace SillyMIDI.MusicAssistant;
 /// </summary>
 public class MusicAssistantClientRpc : IMusicAssistantClientRpc
 {
+    private const int MaxIncomingResponseBytes = 32 * 1024 * 1024;
+    private const int ReadChunkSize = 16 * 1024;
     private static readonly MediaTypeHeaderValue JsonMediaType = new("application/json") { CharSet = "utf-8" };
 
     internal readonly MusicAssistantClient Parent;
@@ -24,7 +27,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
     private string _baseUrl;
     private string? _token;
     private CachedAuthHeader? _cachedAuth;
-    private bool _disposed;
+    private int _disposed;
 
     public MusicAssistantClientRpc(MusicAssistantClient parentClient, string baseUrl, MusicAssistantClientOptions? options = null)
     {
@@ -59,7 +62,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
     /// <inheritdoc />
     public async Task<T?> SendAsync<T>(MessageBase message, JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(message);
         EnsureBaseUrlConfigured();
 
@@ -85,7 +88,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
     /// <inheritdoc />
     public async Task SendAsync(MessageBase message, CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(message);
         EnsureBaseUrlConfigured();
 
@@ -112,7 +115,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
     /// <summary>Calls the REST <c>GET /info</c> endpoint.</summary>
     public async Task<ServerInfo?> GetServerInfoRestAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var url = Parent.GetRestUrl("info");
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         ApplyAuthorizationHeader(request);
@@ -132,7 +135,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
     /// <summary>Calls the REST <c>GET /auth/providers</c> endpoint.</summary>
     public async Task<JsonElement> GetAuthProvidersRestAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var url = Parent.GetRestUrl("auth/providers");
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
 
@@ -155,7 +158,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         string providerId = "builtin",
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(username);
         ArgumentNullException.ThrowIfNull(password);
 
@@ -194,7 +197,7 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         string? displayName = null,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(username);
         ArgumentNullException.ThrowIfNull(password);
 
@@ -242,15 +245,41 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
         }
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var buffered = new MemoryStream();
-        await stream.CopyToAsync(buffered, cancellationToken).ConfigureAwait(false);
-        if (buffered.Length == 0)
+        if (response.Content.Headers.ContentLength is > 0)
         {
-            return default;
+            return await JsonSerializer.DeserializeAsync(stream, typeInfo, cancellationToken).ConfigureAwait(false);
         }
 
-        buffered.Position = 0;
-        return await JsonSerializer.DeserializeAsync(buffered, typeInfo, cancellationToken).ConfigureAwait(false);
+        // Unknown Content-Length: read with a bounded buffer so empty 200 OK bodies return default
+        // without unbounded MemoryStream growth.
+        var writer = new ArrayBufferWriter<byte>(ReadChunkSize);
+        var rented = ArrayPool<byte>.Shared.Rent(ReadChunkSize);
+        try
+        {
+            while (true)
+            {
+                var read = await stream.ReadAsync(rented.AsMemory(0, ReadChunkSize), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                if (writer.WrittenCount + read > MaxIncomingResponseBytes)
+                {
+                    throw new InvalidDataException($"HTTP response exceeded maximum allowed size of {MaxIncomingResponseBytes} bytes.");
+                }
+
+                writer.Write(rented.AsSpan(0, read));
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+
+        return writer.WrittenCount == 0
+            ? default
+            : JsonSerializer.Deserialize(writer.WrittenSpan, typeInfo);
     }
 
     private void ApplyAuthorizationHeader(HttpRequestMessage request)
@@ -304,7 +333,9 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
                 using var doc = JsonDocument.Parse(body);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
-                    if (doc.RootElement.TryGetProperty("error_code", out var ec) && ec.TryGetInt32(out var code))
+                    if (doc.RootElement.TryGetProperty("error_code", out var ec) &&
+                        ec.ValueKind == JsonValueKind.Number &&
+                        ec.TryGetInt32(out var code))
                         errorCode = code;
                     if (doc.RootElement.TryGetProperty("details", out var d))
                         details = d.GetString() ?? d.GetRawText();
@@ -330,10 +361,9 @@ public class MusicAssistantClientRpc : IMusicAssistantClientRpc
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        _disposed = true;
         if (_ownsHttpClient)
         {
             _httpClient.Dispose();

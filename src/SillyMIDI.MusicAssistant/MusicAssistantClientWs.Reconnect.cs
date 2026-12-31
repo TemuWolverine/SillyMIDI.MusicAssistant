@@ -31,6 +31,7 @@ public partial class MusicAssistantClientWs
             await CloseSocketBoundedAsync(socket, "Shutdown", _options.ShutdownTimeout).ConfigureAwait(false);
         }
 
+        var loopExited = loopTask is null;
         if (loopTask is not null)
         {
             try
@@ -39,6 +40,7 @@ public partial class MusicAssistantClientWs
                     ? _options.ShutdownTimeout
                     : TimeSpan.FromMilliseconds(500);
                 await loopTask.WaitAsync(waitTimeout).ConfigureAwait(false);
+                loopExited = true;
             }
             catch
             {
@@ -46,8 +48,26 @@ public partial class MusicAssistantClientWs
             }
         }
 
-        socket?.Dispose();
-        loopCts?.Dispose();
+        if (loopExited)
+        {
+            socket?.Dispose();
+            loopCts?.Dispose();
+        }
+        else if (loopTask is not null)
+        {
+            try { socket?.Abort(); } catch { }
+            _ = loopTask.ContinueWith(
+                static (_, state) =>
+                {
+                    var (pendingSocket, pendingCts) = ((ClientWebSocket?, CancellationTokenSource?))state!;
+                    pendingSocket?.Dispose();
+                    pendingCts?.Dispose();
+                },
+                (socket, loopCts),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 
     private async Task CloseSocketBoundedAsync(ClientWebSocket socket, string description, TimeSpan timeout)
@@ -201,6 +221,8 @@ public partial class MusicAssistantClientWs
         ArrayBufferWriter<byte> buffer,
         CancellationToken loopCt)
     {
+        const int maxConsecutiveAuthFailures = 3;
+        var consecutiveAuthFailures = 0;
         var delay = currentDelay;
         while (!loopCt.IsCancellationRequested && Volatile.Read(ref _disposed) == 0 && !_userDisconnected)
         {
@@ -223,19 +245,31 @@ public partial class MusicAssistantClientWs
                 socket = await OpenSocketAsync(connectToken).ConfigureAwait(false);
 
                 var token = GetEffectiveToken();
-                if (!string.IsNullOrEmpty(token))
+                if (string.IsNullOrEmpty(token))
                 {
-                    var authenticated = await AuthenticateDirectOnSocketAsync(socket, token, buffer, connectToken).ConfigureAwait(false);
-                    if (!authenticated)
+                    var authEx = new InvalidOperationException("Cannot re-authenticate WebSocket without a valid token.");
+                    _logger.LogWarning("{Message}", authEx.Message);
+                    socket.Dispose();
+                    socket = null;
+                    DispatchLifecycleEvent(() => AuthenticationFailed?.Invoke(authEx));
+                    return null;
+                }
+
+                var authenticated = await AuthenticateDirectOnSocketAsync(socket, token, buffer, connectToken).ConfigureAwait(false);
+                if (!authenticated)
+                {
+                    consecutiveAuthFailures++;
+                    var authEx = new InvalidOperationException("WebSocket re-authentication rejected by server.");
+                    _logger.LogWarning("{Message} (attempt {Attempt}/{MaxAttempts})", authEx.Message, consecutiveAuthFailures, maxConsecutiveAuthFailures);
+                    socket.Dispose();
+                    socket = null;
+                    DispatchLifecycleEvent(() => AuthenticationFailed?.Invoke(authEx));
+                    if (consecutiveAuthFailures >= maxConsecutiveAuthFailures)
                     {
-                        var authEx = new InvalidOperationException("WebSocket re-authentication rejected by server.");
-                        _logger.LogWarning("{Message}", authEx.Message);
-                        socket.Dispose();
-                        socket = null;
-                        DispatchLifecycleEvent(() => AuthenticationFailed?.Invoke(authEx));
-                        delay = NextBackoffDelay(delay);
-                        continue;
+                        return null;
                     }
+                    delay = NextBackoffDelay(delay);
+                    continue;
                 }
 
                 _logger.LogInformation("WebSocket reconnected and authenticated.");
@@ -248,6 +282,7 @@ public partial class MusicAssistantClientWs
             }
             catch (Exception ex)
             {
+                consecutiveAuthFailures = 0;
                 socket?.Dispose();
                 _logger.LogDebug(ex, "WebSocket reconnect/auth attempt failed; retrying in {Delay}.", delay);
                 delay = NextBackoffDelay(delay);

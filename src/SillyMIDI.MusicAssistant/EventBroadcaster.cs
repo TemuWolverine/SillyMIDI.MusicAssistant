@@ -51,7 +51,9 @@ internal sealed class EventBroadcaster<T> : IObservable<T>, IDisposable
         }
     }
 
-    public void OnCompleted()
+    public void OnCompleted() => OnCompleted(onSubscriberError: null);
+
+    public void OnCompleted(Action<Exception>? onSubscriberError)
     {
         IObserver<T>[] snapshot;
         lock (_gate)
@@ -66,7 +68,14 @@ internal sealed class EventBroadcaster<T> : IObservable<T>, IDisposable
 
         for (var i = 0; i < snapshot.Length; i++)
         {
-            snapshot[i].OnCompleted();
+            try
+            {
+                snapshot[i].OnCompleted();
+            }
+            catch (Exception ex)
+            {
+                onSubscriberError?.Invoke(ex);
+            }
         }
     }
 

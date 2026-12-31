@@ -295,11 +295,40 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
             replacementInvoke = $"{firstParam.Name}.SendAsync<{respDisplay}>({msgText}{ctArg})";
         }
 
-        var originalBody = methodDecl.Body?.ToFullString() ?? methodDecl.ExpressionBody?.ToFullString() ?? string.Empty;
         var invText = matchedInvocation.ToFullString().Trim();
-        var rewrittenBody = RewriteTailCall(originalBody, invText, replacementInvoke, isVoidCommand);
+        string newBodyText;
+        if (methodDecl.ExpressionBody is not null)
+        {
+            var exprText = methodDecl.ExpressionBody.Expression.ToFullString().Trim();
+            if (exprText.StartsWith("await ", StringComparison.Ordinal))
+            {
+                var unwrapped = exprText.Substring("await ".Length).Trim();
+                if (unwrapped.EndsWith(".ConfigureAwait(false)", StringComparison.Ordinal))
+                    unwrapped = unwrapped.Substring(0, unwrapped.Length - ".ConfigureAwait(false)".Length);
+                else if (unwrapped.EndsWith(".ConfigureAwait(true)", StringComparison.Ordinal))
+                    unwrapped = unwrapped.Substring(0, unwrapped.Length - ".ConfigureAwait(true)".Length);
+                exprText = unwrapped;
+            }
+            newBodyText = $"return {exprText.Replace(invText, replacementInvoke)};";
+        }
+        else if (methodDecl.Body is { } blockBody)
+        {
+            var bodyInner = blockBody.ToFullString();
+            var firstBrace = bodyInner.IndexOf('{');
+            var lastBrace = bodyInner.LastIndexOf('}');
+            var innerText = firstBrace >= 0 && lastBrace > firstBrace
+                ? bodyInner.Substring(firstBrace + 1, lastBrace - firstBrace - 1)
+                : bodyInner;
 
-        var hasAwait = ContainsAwaitKeyword(rewrittenBody);
+            var isLastStatementMatch = IsInvocationInLastStatement(blockBody, matchedInvocation);
+            newBodyText = RewriteTailCall(innerText, invText, replacementInvoke, isVoidCommand, isLastStatementMatch);
+        }
+        else
+        {
+            newBodyText = string.Empty;
+        }
+
+        var hasAwait = ContainsAwaitExpression(newBodyText);
         var modifierParts = new List<string>(methodDecl.Modifiers.Count);
         foreach (var mod in methodDecl.Modifiers)
         {
@@ -315,12 +344,6 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
 
         var methodName = methodDecl.Identifier.Text;
         var typeParams = methodDecl.TypeParameterList?.ToFullString() ?? string.Empty;
-
-        var firstBrace = rewrittenBody.IndexOf('{');
-        var lastBrace = rewrittenBody.LastIndexOf('}');
-        var newBodyText = firstBrace >= 0 && lastBrace > firstBrace
-            ? rewrittenBody.Substring(firstBrace + 1, lastBrace - firstBrace - 1)
-            : rewrittenBody;
 
         var xmlDocText = ExtractXmlDocumentationFromSyntax(methodDecl);
         var methodSb = new StringBuilder();
@@ -346,48 +369,56 @@ public class WsToRpcSourceGenerator : IIncrementalGenerator
         return new RpcMethodModel(rpcClassName, sortKey, methodSb.ToString());
     }
 
-    private static string RewriteTailCall(string body, string originalInvocation, string replacementInvoke, bool isVoidCommand)
+    private static bool IsInvocationInLastStatement(BlockSyntax body, InvocationExpressionSyntax invocation)
     {
-        // Prefer rewriting awaited tail calls directly to `return <replacement>;` to eliminate async state machines.
-        var patterns = isVoidCommand
-            ? new[]
-            {
-                $"await {originalInvocation}.ConfigureAwait(false);",
-                $"await {originalInvocation}.ConfigureAwait(true);",
-                $"await {originalInvocation};"
-            }
-            : new[]
-            {
-                $"return await {originalInvocation}.ConfigureAwait(false);",
-                $"return await {originalInvocation}.ConfigureAwait(true);",
-                $"return await {originalInvocation};"
-            };
+        if (body.Statements.Count == 0)
+            return false;
 
-        foreach (var pattern in patterns)
+        var lastStatement = body.Statements[body.Statements.Count - 1];
+        return invocation.Ancestors().Contains(lastStatement);
+    }
+
+    private static string RewriteTailCall(string body, string originalInvocation, string replacementInvoke, bool isVoidCommand, bool isLastStatementMatch)
+    {
+        if (isLastStatementMatch)
         {
-            var idx = body.IndexOf(pattern, StringComparison.Ordinal);
-            if (idx >= 0)
+            // Prefer rewriting awaited tail calls directly to `return <replacement>;` to eliminate async state machines.
+            var patterns = isVoidCommand
+                ? new[]
+                {
+                    $"await {originalInvocation}.ConfigureAwait(false);",
+                    $"await {originalInvocation}.ConfigureAwait(true);",
+                    $"await {originalInvocation};"
+                }
+                : new[]
+                {
+                    $"return await {originalInvocation}.ConfigureAwait(false);",
+                    $"return await {originalInvocation}.ConfigureAwait(true);",
+                    $"return await {originalInvocation};"
+                };
+
+            foreach (var pattern in patterns)
             {
-                return body.Substring(0, idx) + $"return {replacementInvoke};" + body.Substring(idx + pattern.Length);
+                var idx = body.LastIndexOf(pattern, StringComparison.Ordinal);
+                if (idx >= 0)
+                {
+                    var candidate = body.Substring(0, idx) + $"return {replacementInvoke};" + body.Substring(idx + pattern.Length);
+                    if (!ContainsAwaitExpression(candidate))
+                    {
+                        return candidate;
+                    }
+                }
             }
         }
 
         return body.Replace(originalInvocation, replacementInvoke);
     }
 
-    private static bool ContainsAwaitKeyword(string text)
+    private static bool ContainsAwaitExpression(string bodyText)
     {
-        var idx = 0;
-        while ((idx = text.IndexOf("await", idx, StringComparison.Ordinal)) >= 0)
-        {
-            var beforeOk = idx == 0 || !char.IsLetterOrDigit(text[idx - 1]) && text[idx - 1] != '_';
-            var afterIdx = idx + 5;
-            var afterOk = afterIdx < text.Length && char.IsWhiteSpace(text[afterIdx]);
-            if (beforeOk && afterOk)
-                return true;
-            idx = afterIdx;
-        }
-        return false;
+        var wrapped = $"async Task __Check() {{\n{bodyText}\n}}";
+        var root = CSharpSyntaxTree.ParseText(wrapped).GetRoot();
+        return root.DescendantNodes().OfType<AwaitExpressionSyntax>().Any();
     }
 
     private static string ExtractXmlDocumentationFromSyntax(MethodDeclarationSyntax methodDecl)

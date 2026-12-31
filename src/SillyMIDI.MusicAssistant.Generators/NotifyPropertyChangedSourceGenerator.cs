@@ -86,12 +86,16 @@ public class NotifyPropertyChangedSourceGenerator : IIncrementalGenerator
         var baseType = classSymbol.BaseType;
         while (baseType is not null && baseType.SpecialType != SpecialType.System_Object)
         {
-            if (baseType.GetAttributes().Any(ad => ad.AttributeClass?.ToDisplayString() == InpcAttrName) ||
-                baseType.GetMembers("PropertyChanged").OfType<IEventSymbol>().Any())
+            var hasInpcAttr = baseType.GetAttributes().Any(ad => ad.AttributeClass?.ToDisplayString() == InpcAttrName);
+            if (hasInpcAttr)
             {
                 baseImplementsInpc = true;
                 baseHasOnPropertyChangedString = true;
                 baseHasOnPropertyChangedArgs = true;
+            }
+            else if (baseType.GetMembers("PropertyChanged").OfType<IEventSymbol>().Any())
+            {
+                baseImplementsInpc = true;
             }
 
             foreach (var method in baseType.GetMembers("OnPropertyChanged").OfType<IMethodSymbol>())
@@ -202,7 +206,10 @@ public class NotifyPropertyChangedSourceGenerator : IIncrementalGenerator
             sb.AppendLine("}");
         }
 
-        spc.AddSource($"{model.ClassName}_INPC.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
+        var hintPrefix = string.IsNullOrEmpty(model.Namespace)
+            ? string.Empty
+            : model.Namespace.Replace('.', '_') + "_";
+        spc.AddSource($"{hintPrefix}{model.ClassName}_INPC.g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 
     private sealed class ClassModel : IEquatable<ClassModel>

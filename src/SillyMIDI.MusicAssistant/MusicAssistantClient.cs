@@ -1,6 +1,4 @@
-﻿using System.Text.Json;
-using System.Text.Json.Serialization;
-using Microsoft.Extensions.Logging;
+﻿using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SillyMIDI.MusicAssistant.Models;
 using SillyMIDI.MusicAssistant.Models.Enums;
@@ -12,18 +10,6 @@ namespace SillyMIDI.MusicAssistant;
 /// </summary>
 public class MusicAssistantClient : IMusicAssistantClient
 {
-    /// <summary>
-    /// Shared JSON serializer options for all Music Assistant operations. Trim/AOT-compatible with snake_case naming.
-    /// </summary>
-    internal static readonly JsonSerializerOptions SerializerOptions = new()
-    {
-        TypeInfoResolver = MusicAssistantJsonContext.Default,
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        PropertyNameCaseInsensitive = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        WriteIndented = false
-    };
-
     private static readonly int[] SupportedImageSizes = [0, 80, 160, 256, 512, 1024];
 
     private readonly MusicAssistantClientOptions _options;

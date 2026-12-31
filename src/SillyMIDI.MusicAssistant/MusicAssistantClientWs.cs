@@ -64,6 +64,8 @@ public partial class MusicAssistantClientWs : IMusicAssistantClientWs
     private readonly SemaphoreSlim _sendSemaphore = new(1, 1);
     private readonly ConcurrentDictionary<string, PendingRequest> _pending = new(StringComparer.Ordinal);
     private readonly EventBroadcaster<BaseEventResponse> _events = new();
+    private readonly ConcurrentQueue<Action> _lifecycleQueue = new();
+    private int _lifecycleDrainRunning;
 
     private ClientWebSocket? _socket;
     private CancellationTokenSource? _receiveLoopCts;
@@ -256,7 +258,28 @@ public partial class MusicAssistantClientWs : IMusicAssistantClientWs
     /// </summary>
     private void DispatchLifecycleEvent(Action callback)
     {
-        _ = Task.Run(() => SafeInvoke(callback));
+        _lifecycleQueue.Enqueue(callback);
+        if (Interlocked.CompareExchange(ref _lifecycleDrainRunning, 1, 0) == 0)
+        {
+            _ = Task.Run(DrainLifecycleQueue);
+        }
+    }
+
+    private void DrainLifecycleQueue()
+    {
+        while (true)
+        {
+            while (_lifecycleQueue.TryDequeue(out var callback))
+            {
+                SafeInvoke(callback);
+            }
+
+            Volatile.Write(ref _lifecycleDrainRunning, 0);
+            if (_lifecycleQueue.IsEmpty || Interlocked.CompareExchange(ref _lifecycleDrainRunning, 1, 0) != 0)
+            {
+                return;
+            }
+        }
     }
 
     private void SafeInvoke(Action callback)
